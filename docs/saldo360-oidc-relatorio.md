@@ -30,7 +30,7 @@ Ou seja: só falta o redirect de produção no client `saldo360` do Authelia. Ca
 - O comando `validate-config` do roteiro (rootfs somente leitura, `/data` descartável) aceita a configuração nova e a anterior e recusa uma configuração quebrada. `shellcheck -S warning` limpo.
 - O roteiro de produção em si não foi ensaiado de ponta a ponta fora do servidor. O `--check` é somente leitura e exercita tudo menos a recriação. O `--apply` reverte sozinho se o Authelia não ficar healthy.
 
-## Roteiro (`docs/saldo360-oidc/run.sh`, SHA-256 `de732f1b44b193c151de663622384ef21a122c07471d2778b2e56b6eccadb270`)
+## Roteiro (`docs/saldo360-oidc/run.sh`, SHA-256 `2475a079e464843b95e1cf96ad3af8f578fbe476d598b0a8e27cb988d8facc5e`)
 
 - **`--check`** (não altera nada) confere:
   - o hash do arquivo novo (`7ebf7011…`) e do instalado (`0cf2f397…`);
@@ -59,7 +59,7 @@ Ou seja: só falta o redirect de produção no client `saldo360` do Authelia. Ca
 
 ```bash
 cd /tmp
-echo "de732f1b44b193c151de663622384ef21a122c07471d2778b2e56b6eccadb270  run.sh" | sha256sum -c -
+echo "2475a079e464843b95e1cf96ad3af8f578fbe476d598b0a8e27cb988d8facc5e  run.sh" | sha256sum -c -
 echo "7ebf701142c5c897fb9f9bf2f31148f1e00fdf8596b597462b40605ccdeb7c9c  configuration.yml" | sha256sum -c -
 sudo mkdir -m 700 -p /root/saldo360-oidc && sudo cp run.sh configuration.yml /root/saldo360-oidc/
 sudo bash /root/saldo360-oidc/run.sh --check      # somente leitura

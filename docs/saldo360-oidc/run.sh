@@ -75,9 +75,11 @@ CUR=$(sha "$CONF")
 if [ "$CUR" = "$H_OLD" ]; then pass "configuration.yml instalado = versão conhecida (${H_OLD:0:12}…)"
 elif [ "$CUR" = "$H_NEW" ]; then pass "configuration.yml instalado já é o novo (nada a instalar)"
 else fail "configuration.yml instalado DESCONHECIDO (${CUR:0:12}…): recusado"; fi
-D=$(diff "$CONF" "$NEW" | grep -c '^[<>]' || true)
-[ "$CUR" = "$H_NEW" ] || { [ "$D" = 3 ] && diff "$CONF" "$NEW" | grep -q "^> *- 'https://saldo360.home.doublesilva.com/signin-oidc'$" && pass "diferença: só o comentário e o redirect do Saldo360" || fail "diferença inesperada ($D linhas)"; }
-diff "$CONF" "$NEW" | sed 's/^/   /' || true
+# diff sai com 1 quando há diferença: capturar antes (com pipefail, "diff | grep" falharia mesmo com o grep encontrando)
+DIFF=$(diff "$CONF" "$NEW" || true)
+D=$(grep -c '^[<>]' <<< "$DIFF" || true)
+[ "$CUR" = "$H_NEW" ] || { [ "$D" = 3 ] && grep -q "^> *- 'https://saldo360.home.doublesilva.com/signin-oidc'$" <<< "$DIFF" && pass "diferença: só o comentário e o redirect do Saldo360" || fail "diferença inesperada ($D linhas)"; }
+[ -z "$DIFF" ] || sed 's/^/   /' <<< "$DIFF"
 
 echo "== 2. validate-config com os segredos reais"
 validate "$NEW" > /tmp/.saldo360-val.$$ 2>&1 && pass "authelia validate-config: configuração nova válida" || { fail "validate-config"; sed 's/^/   /' /tmp/.saldo360-val.$$; }
