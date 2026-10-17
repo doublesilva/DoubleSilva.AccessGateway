@@ -14,7 +14,13 @@ get scripts/lldap-migrate.sh lldap-migrate.sh
 get authelia/configuration.ldap.yml configuration.ldap.yml
 get tests/tools/compose_check.py compose_check.py
 tr -d '\r' < docs/T09.3.9b.8/run.sh > "$W/p9b8/run.sh"
-( cd "$W/p9b8" && sha256sum authelia-backend.sh common.sh lldap-migrate.sh configuration.ldap.yml compose_check.py > MANIFEST.sha256 )
-chmod 755 "$W/p9b8/run.sh"
-tar --sort=name --mtime='2026-10-17 00:00:00Z' --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' -C "$W" -cf - p9b8 | gzip -n > "$OUT"
-sha256sum "$OUT"
+( cd "$W/p9b8" && sha256sum --text authelia-backend.sh common.sh lldap-migrate.sh configuration.ldap.yml compose_check.py > MANIFEST.sha256 )
+# determinismo entre plataformas: modos explícitos (755 no diretório, 644 nos arquivos — o instalador roda com `bash run.sh`),
+# ordem fixa (LC_ALL=C), dono 0/0, data fixa, gzip sem nome/data. O manifesto usa `sha256sum --text` (duas barras de espaço;
+# o sha256sum do Git Bash/Windows emitiria " *nome").
+T="$W/p9b8.tar"; TAROPT=(--owner=0 --group=0 --numeric-owner --mtime='2026-10-17 00:00:00Z' -C "$W")
+tar "${TAROPT[@]}" --mode=755 --no-recursion -cf "$T" p9b8
+mapfile -t LIST < <(cd "$W" && find p9b8 -type f | LC_ALL=C sort)
+tar "${TAROPT[@]}" --mode=644 -rf "$T" "${LIST[@]}"
+gzip -n < "$T" > "$OUT"
+sha256sum --text "$OUT"
