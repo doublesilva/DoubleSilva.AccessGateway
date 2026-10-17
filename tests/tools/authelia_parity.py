@@ -15,6 +15,10 @@ ALLOWED = {
     "    path: '/config/db.sqlite3'": "    path: '/data/db.sqlite3'",
     "    filename: '/config/notification.txt'": "    filename: '/data/notification.txt'",
 }
+# Linhas acrescentadas só na Green depois do cutover (a Blue, alvo de rollback, não as tem).
+GREEN_ONLY = {
+    "          - 'https://saldo360.home.doublesilva.com/signin-oidc'",   # Saldo360 em produção
+}
 SECRET = re.compile(r"^(\s*client_secret:).*$")
 
 
@@ -32,7 +36,7 @@ def normalize(path, allowed):
 
 def main():
     blue = normalize(sys.argv[1], ALLOWED)       # Blue com os caminhos já trocados pelos da Green
-    green = normalize(sys.argv[2], {})
+    green = [l for l in normalize(sys.argv[2], {}) if l not in GREEN_ONLY]
     delta = list(difflib.unified_diff(blue, green, "blue", "green", lineterm="", n=1))
     if delta:
         print("DIFERENTE:")

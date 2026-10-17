@@ -193,10 +193,10 @@ identity_providers:
         consent_mode: 'implicit'
         require_pkce: true
         pkce_challenge_method: 'S256'
-        # Somente desenvolvimento por enquanto; callback de produção pendente.
+        # Desenvolvimento (localhost) e produção (saldo360.home, servido pelo Caddy da Green).
         redirect_uris:
           - 'http://localhost:5173/signin-oidc'
-          - https://saldo360.home.doublesilva.com/signin-oidc
+          - 'https://saldo360.home.doublesilva.com/signin-oidc'
         scopes:
           - 'openid'
           - 'profile'

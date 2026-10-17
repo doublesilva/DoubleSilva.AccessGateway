@@ -74,6 +74,7 @@ done <<'EOF'
 homeautomation-panel|https://panel.home.doublesilva.com/signin-oidc
 homeautomation-outhome|https://casa.home/signin-oidc
 saldo360|http://localhost:5173/signin-oidc
+saldo360|https://saldo360.home.doublesilva.com/signin-oidc
 EOF
 res=$(authorize client-inexistente https://panel.home.doublesilva.com/signin-oidc)
 [[ "$res" == *"/consent/completion?error=invalid_client"* ]] && ok "controle: client inexistente recusado (invalid_client)" \
