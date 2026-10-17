@@ -50,6 +50,8 @@ def main():
             errors.append(f"linha esperada ausente no bloco LDAP: {req.strip()}")
     if not any("memberOf=cn=gateway-disabled,ou=groups," + BASE_DN in ln for ln in ldap_block):
         errors.append("users_filter sem a exclusão do grupo gateway-disabled")
+    if not any("memberOf=cn=service-accounts,ou=groups," + BASE_DN in ln and "(!(memberOf=cn=service-accounts" in ln for ln in ldap_block):
+        errors.append("users_filter sem a exclusão do grupo service-accounts (contas técnicas não podem logar nem obter token OIDC)")
     if any(ln.strip().startswith("password:") for ln in ldap_block):
         errors.append("senha LDAP inline: deve vir de AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE")
     if errors:

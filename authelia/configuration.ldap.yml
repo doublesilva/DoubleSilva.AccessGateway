@@ -31,7 +31,11 @@ authentication_backend:
     timeout: '2s'
     base_dn: 'dc=home,dc=doublesilva,dc=com'
     # O LLDAP não tem atributo de conta desativada: desativar = entrar no grupo gateway-disabled.
-    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(objectClass=person)(!(memberOf=cn=gateway-disabled,ou=groups,dc=home,dc=doublesilva,dc=com)))'
+    # Contas técnicas (authelia, a do AccessGateway API) ficam no grupo service-accounts e NÃO fazem login interativo
+    # nem obtêm token OIDC (T09.3.9b.2). ATENÇÃO: se o grupo não existir no LLDAP o filtro não bloqueia ninguém
+    # (falha aberta): crie o grupo e a associação ANTES do cutover (docs/T09.3.9b.2-isolamento-contas-tecnicas.md).
+    # O bind do próprio Authelia usa o DN fixo de "user:" abaixo e não passa por este filtro.
+    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(objectClass=person)(!(memberOf=cn=gateway-disabled,ou=groups,dc=home,dc=doublesilva,dc=com))(!(memberOf=cn=service-accounts,ou=groups,dc=home,dc=doublesilva,dc=com)))'
     # Conta de serviço em lldap_password_manager (troca nativa de senha por Password Modify, T09.3.4).
     # Senha: AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE=/secrets/LDAP_PASSWORD (compose.lldap.yml).
     user: 'uid=authelia,ou=people,dc=home,dc=doublesilva,dc=com'
