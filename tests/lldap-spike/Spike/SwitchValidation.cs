@@ -100,6 +100,20 @@ internal sealed class SwitchValidation(HttpClient http, LabEnv env, Report repor
         await _admin.RemoveFromGroup("maria", "home-admin");
         report.Check($"[{p}] maria sai de home-admin: admin negado de novo", await maria.ForwardAuth(AdminHost) == 403);
 
+        // T09.3.9b.7: contas técnicas (no grupo service-accounts) não têm login interativo nem token OIDC, mas o bind de serviço funciona
+        var svc = env.AutheliaServicePassword;
+        report.Check($"[{p}] conta técnica authelia: login interativo recusado mesmo com a senha certa", await Refused("authelia", svc));
+        report.Check($"[{p}] conta técnica admin: login interativo recusado mesmo com a senha certa", await Refused("admin", env.LldapAdminPassword));
+        foreach (var (tu, tp) in new[] { ("authelia", svc), ("admin", env.LldapAdminPassword) })
+        {
+            var gotToken = false;
+            try { gotToken = (await S(tu, tp).OidcSub()).Length > 0; } catch (Exception) { gotToken = false; }
+            report.Check($"[{p}] conta técnica {tu}: nenhum token OIDC emitido (fluxo de autorização com PKCE)", !gotToken);
+        }
+
+        report.Check($"[{p}] bind de serviço da authelia funcionando (busca/Password Modify seguem operando)", Ldap.CanBind(env.LldapHost, Ldap.UserDn("authelia"), svc));
+        report.Check($"[{p}] controle: a senha do admin é válida no LDAP (a recusa do portal vem do users_filter, não de senha errada)", Ldap.CanBind(env.LldapHost, Ldap.UserDn("admin"), env.LldapAdminPassword));
+
         // troca nativa de senha (elevação + Password Modify pela conta de serviço)
         var diego = S("diego", GeneratedPw("diego"));
         await diego.Login();

@@ -68,7 +68,7 @@ harness() { # modo
   docker run --rm --network agswitch_internal -v "$HR/$T/state:/state" -v "$ROOT/data/authelia:/authelia-data:ro" \
     -v "$ROOT/secrets/migration:/migration:ro" -v "$ID-build:/build:ro" \
     -e AUTHELIA_URL=http://authelia:9091 -e LLDAP_URL=http://lldap:17170 -e LLDAP_HOST=lldap \
-    -e LLDAP_ADMIN_PASSWORD="$(cat "$R/secrets/lldap/ADMIN_PASSWORD")" -e CLIENT_SECRET="$CLIENT_SECRET" \
+    -e LLDAP_ADMIN_PASSWORD="$(cat "$R/secrets/lldap/ADMIN_PASSWORD")" -e AUTHELIA_SERVICE_PASSWORD="$(cat "$R/secrets/authelia/LDAP_PASSWORD" 2> /dev/null)" -e CLIENT_SECRET="$CLIENT_SECRET" \
     -e LAB_BASE_DN=dc=home,dc=doublesilva,dc=com -e AUTH_HOST=auth.home.doublesilva.com \
     -e OIDC_CLIENT_ID=homeautomation-panel -e OIDC_REDIRECT=https://panel.home.doublesilva.com/signin-oidc -e OIDC_PKCE=1 \
     "$SDK_IMAGE" dotnet /build/LldapSpike.dll "$@" 2>&1 | tee -a "$OUT/harness.log"
