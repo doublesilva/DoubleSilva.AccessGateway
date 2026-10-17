@@ -10,12 +10,14 @@
 #   - o db.sqlite3, as chaves OIDC, a configuração e o users_database.yml NÃO são tocados: o que muda é só a chave
 #     GATEWAY_AUTH_BACKEND no arquivo de ambiente (troca atômica; a versão anterior fica no diretório de backup);
 #   - só o container do Authelia é recriado (Caddy e LLDAP não); as sessões abertas SE PERDEM (ficam em memória);
+#   - to-ldap só começa se o isolamento das contas técnicas estiver correto (T09.3.9b.3): users_filter com a exclusão de
+#     service-accounts e lldap-service-group.sh status == 0 (checado antes de qualquer alteração; o to-file não depende disso);
 #   - ANTES de recriar, o LLDAP precisa estar healthy, o healthcheck passar agora e a conta de serviço autenticar
 #     (pré-flight de compose_green: um `up` com o LLDAP unhealthy deixaria o Authelia parado, T09.3.7);
 #   - os identificadores OIDC (sub) de antes são comparados com os de depois (nenhum pode mudar ou sumir);
 #   - qualquer falha depois da troca reverte sozinha para o estado anterior.
 # Estado anterior e provas ficam em $GATEWAY_ROOT/backups/backend-switch-<data>/ (root 700).
-# Variáveis (testes): GATEWAY_ROOT, GATEWAY_APP_DIR, GATEWAY_ENV_FILE, GREEN_AUTHELIA, GREEN_LLDAP,
+# Variáveis (testes): GATEWAY_ROOT, GATEWAY_APP_DIR, GATEWAY_ENV_FILE, GREEN_AUTHELIA, GREEN_LLDAP, GATEWAY_LDAP_CONFIG,
 #                     GATEWAY_COMPOSE_TEST_OVERRIDE, GATEWAY_COMPOSE_PROJECT, ALLOW_NON_ROOT=1, SMOKE_CMD.
 set -Eeuo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -63,6 +65,32 @@ authelia_mount_source() { # origem montada em /config/configuration.yml no conta
 }
 authelia_health() { docker inspect -f '{{if .State.Running}}{{if .State.Health}}{{.State.Health.Status}}{{else}}sem-healthcheck{{end}}{{else}}parado{{end}}' "$GREEN_AUTHELIA" 2>/dev/null || echo ausente; }
 lldap_health() { docker inspect -f '{{if .State.Running}}{{if .State.Health}}{{.State.Health.Status}}{{else}}sem-healthcheck{{end}}{{else}}parado{{end}}' "$GREEN_LLDAP" 2>/dev/null || echo ausente; }
+
+# Isolamento das contas técnicas (T09.3.9b.3): obrigatório no to-ldap, SOMENTE leitura, antes de qualquer alteração.
+# (a) a configuração LDAP selecionada exclui `service-accounts` (e `gateway-disabled`) no users_filter, com o base_dn dela;
+# (b) lldap-service-group.sh status == 0: grupo existe, contas técnicas nele, nenhum humano nele.
+# Sem (a) ou (b) o filtro falha ABERTO: a conta authelia (lldap_password_manager) logaria no portal e obteria token OIDC.
+# O to-file NÃO chama isto (o rollback tem de funcionar mesmo com o LDAP com problemas).
+# GATEWAY_LDAP_CONFIG: só nos laboratórios (padrão: $GATEWAY_APP_DIR/authelia/configuration.ldap.yml, o arquivo montado pelo overlay).
+service_isolation_preflight() {
+  local cfg="${GATEWAY_LDAP_CONFIG:-$GATEWAY_APP_DIR/authelia/configuration.ldap.yml}" filter base
+  [ -f "$cfg" ] || { warn "configuração LDAP ausente: $cfg"; return 1; }
+  filter=$(sed -n "s/^ *users_filter: '\(.*\)'.*$/\1/p" "$cfg" | head -1)
+  base=$(sed -n "s/^ *base_dn: '\(.*\)'.*$/\1/p" "$cfg" | head -1)
+  [ -n "$filter" ] && [ -n "$base" ] || { warn "users_filter/base_dn não encontrados em $cfg"; return 1; }
+  case "$filter" in *"(!(memberOf=cn=service-accounts,ou=groups,$base))"*) ;; *)
+    warn "o users_filter de $cfg NÃO exclui o grupo service-accounts: contas técnicas conseguiriam login interativo e token OIDC"; return 1 ;; esac
+  case "$filter" in *"(!(memberOf=cn=gateway-disabled,ou=groups,$base))"*) ;; *)
+    warn "o users_filter de $cfg NÃO exclui o grupo gateway-disabled"; return 1 ;; esac
+  log "[OK] users_filter exclui service-accounts e gateway-disabled ($(basename "$cfg"))"
+  GREEN_LLDAP="$GREEN_LLDAP" bash "$HERE/lldap-service-group.sh" status > "$WORK/svcgroup.out" 2>&1 || {
+    sed 's/^/    /' "$WORK/svcgroup.out" >&2
+    warn "isolamento das contas técnicas NÃO confere. Corrija com: sudo scripts/lldap-service-group.sh apply (e retire do grupo qualquer conta humana)"
+    return 1
+  }
+  sed 's/^/    /' "$WORK/svcgroup.out"
+  log "[OK] grupo service-accounts correto: contas técnicas associadas e nenhum humano"
+}
 
 wait_authelia_healthy() { # segundos
   for _ in $(seq 1 "$1"); do [ "$(authelia_health)" = healthy ] && return 0; sleep 1; done
@@ -157,6 +185,7 @@ do_to_ldap() {
   log "== pré-condições =="
   [ "$(lldap_health)" = healthy ] || die "LLDAP não está healthy ($(lldap_health)). Inicie-o: docker compose ... --profile lldap up -d --wait lldap"
   [ -s "$GATEWAY_ROOT/secrets/authelia/LDAP_PASSWORD" ] || die "secrets/authelia/LDAP_PASSWORD ausente (scripts/lldap-migrate.sh prepare)"
+  service_isolation_preflight || die "pré-flight de isolamento das contas técnicas falhou (T09.3.9b.3): nada foi alterado"
   "$HERE/lldap-migrate.sh" verify > "$WORK/verify.out" 2>&1 || { tail -5 "$WORK/verify.out" >&2; die "a migração dos usuários não confere (scripts/lldap-migrate.sh verify)"; }
   log "[OK] migração verificada: usuários, e-mails, grupos e conta de serviço"
   lldap_preflight || die "pré-flight do LLDAP falhou"

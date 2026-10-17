@@ -90,7 +90,7 @@ probe drift || FAIL=1
 log "E — scripts/lldap-service-group.sh (manutenção e verificação do grupo) contra o LLDAP do laboratório"
 docker exec "$ID-lldap" sh -c 'mkdir -p /secrets && printf %s "$LLDAP_LDAP_USER_PASS" > /secrets/ADMIN_PASSWORD'   # só no laboratório (em produção o arquivo já existe)
 sg() { env GREEN_LLDAP="$ID-lldap" ALLOW_NON_ROOT=1 "$@" bash "$ROOTDIR/scripts/lldap-service-group.sh" "${SG_CMD:?}"; }
-sgo() { SG_CMD=$1 sg SERVICE_ACCOUNTS="authelia gateway-api" 2>&1 | tee -a "$OUT/service-group.log"; return "${PIPESTATUS[0]}"; }
+sgo() { SG_CMD=$1 sg SERVICE_ACCOUNTS="authelia gateway-api" OPTIONAL_SERVICE_ACCOUNTS="" 2>&1 | tee -a "$OUT/service-group.log"; return "${PIPESTATUS[0]}"; }
 sgo status > /dev/null && echo "[PASS] status: grupo com exatamente as contas técnicas esperadas ⇒ saída 0" || { echo "[FAIL] status inicial"; FAIL=1; }
 probe unlink > /dev/null
 out=$(sgo status || true)

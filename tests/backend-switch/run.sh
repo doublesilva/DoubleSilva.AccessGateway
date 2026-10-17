@@ -194,6 +194,54 @@ lab bash scripts/lldap-migrate.sh verify > "$T/v.log" 2>&1 && pass "verify: nome
 [ "$(sha "$R/data/authelia/users_database.yml")" = "$USERS_SHA0" ] && pass "users_database.yml inalterado pela migração" || fail "users_database.yml mudou"
 [ "$(ident "$A")" = "$AUTH_ID0" ] && pass "a migração não tocou o Authelia" || fail "Authelia mudou na migração"
 
+# ------------------------------------------------------------------------------------------------ P2b
+log "P2b: pré-flight de isolamento das contas técnicas (T09.3.9b.3)"
+lg() { # consulta GraphQL (JSON na entrada padrão, filtro jq em $1) como admin, dentro do container do LLDAP
+  docker exec -i -e F="${1:-.}" "$L" sh -c '
+    Q=$(cat); T=$(jq -n --rawfile p /secrets/ADMIN_PASSWORD "{username:\"admin\",password:(\$p|rtrimstr(\"\n\"))}" \
+      | curl -sf -X POST -H "Content-Type: application/json" --data-binary @- http://localhost:17170/auth/simple/login | jq -r .token)
+    printf %s "$Q" | curl -sf -H "Authorization: Bearer $T" -H "Content-Type: application/json" --data-binary @- http://localhost:17170/api/graphql | jq -r "$F"'
+}
+gidof() { printf '{"query":"{groups{id displayName}}"}' | lg ".data.groups[] | select(.displayName == \"$1\") | .id"; }
+g_add() { printf '{"query":"mutation{addUserToGroup(userId:\\"%s\\",groupId:%s){ok}}"}' "$1" "$(gidof "$2")" | lg > /dev/null; }
+g_del() { printf '{"query":"mutation{removeUserFromGroup(userId:\\"%s\\",groupId:%s){ok}}"}' "$1" "$(gidof "$2")" | lg > /dev/null; }
+svc_status() { env "${LABENV[@]}" bash scripts/lldap-service-group.sh status; }
+iso_state() { printf "%s %s %s %s" "$(sha "$R/accessgateway.env")" "$(sha "$R/data/authelia/users_database.yml")" "$(ident "$A")" "$(find "$R/backups" -maxdepth 1 -name 'backend-switch-*' | wc -l)"; }
+blocked() { # descrição, trecho esperado no log, [env extra...]
+  local d=$1 pat=$2 S0; shift 2
+  S0=$(iso_state)
+  if env "${LABENV[@]}" "$@" bash scripts/authelia-backend.sh to-ldap --apply > "$T/iso.log" 2>&1; then fail "$d: o cutover NÃO foi bloqueado"; return; fi
+  cat "$T/iso.log" >> "$OUT/scripts.log"
+  if grep -qF -- "$pat" "$T/iso.log" && [ "$(iso_state)" = "$S0" ] && [ "$(env_backend)" = "" ] && [ "$(health "$A")" = healthy ]; then
+    pass "$d: cutover recusado antes de qualquer alteração (ambiente, users_database.yml, Authelia e registros intactos)"
+  else fail "$d: $(tail -4 "$T/iso.log")"; fi
+}
+svc_status > "$T/svc0.log" 2>&1 && fail "status aprovou sem o grupo" || { grep -q 'não existe' "$T/svc0.log" && pass "lldap-service-group.sh status: saída 1 com o grupo ausente"; } || fail "status sem o grupo"
+blocked "grupo service-accounts ausente" "service-accounts não existe"
+printf '{"query":"mutation{createGroup(name:\\"service-accounts\\"){id}}"}' | lg > /dev/null
+blocked "grupo existe mas a conta authelia está fora dele" "'authelia' NÃO está em service-accounts"
+g_add authelia service-accounts
+printf '{"query":"mutation{createUser(user:{id:\\"gateway-api\\",email:\\"gateway-api@example.test\\",displayName:\\"AccessGateway API\\"}){id}}"}' | lg > /dev/null
+g_add gateway-api lldap_admin
+blocked "authelia no grupo, mas gateway-api (existente) e admin fora" "a conta técnica 'gateway-api' existe e NÃO está em service-accounts"
+g_add admin service-accounts
+blocked "admin no grupo, mas gateway-api (existente) fora" "a conta técnica 'gateway-api' existe e NÃO está em service-accounts"
+g_add gateway-api service-accounts
+g_add maria service-accounts
+blocked "membro humano (maria) dentro do grupo" "[INESPERADO] 'maria'"
+g_del maria service-accounts
+sed 's#(!(memberOf=cn=service-accounts,ou=groups,dc=home,dc=doublesilva,dc=com))##' authelia/configuration.ldap.yml > "$T/cfg-nofilter.yml"
+grep -qF '(!(memberOf=cn=service-accounts' "$T/cfg-nofilter.yml" && fail "preparo do cenário sem a cláusula"
+blocked "grupo e associações corretos, mas o users_filter da configuração NÃO exclui service-accounts" "NÃO exclui o grupo service-accounts" GATEWAY_LDAP_CONFIG="$HR/$T/cfg-nofilter.yml"
+sed 's#(!(memberOf=cn=gateway-disabled,ou=groups,dc=home,dc=doublesilva,dc=com))##' authelia/configuration.ldap.yml > "$T/cfg-nodisabled.yml"
+blocked "users_filter sem a exclusão de gateway-disabled" "NÃO exclui o grupo gateway-disabled" GATEWAY_LDAP_CONFIG="$HR/$T/cfg-nodisabled.yml"
+svc_status > "$T/svc1.log" 2>&1 && pass "lldap-service-group.sh status: saída 0 com grupo e associações corretos ($(grep -c '^\[OK\]' "$T/svc1.log") itens OK)" || fail "status corrigido: $(cat "$T/svc1.log")"
+env "${LABENV[@]}" bash scripts/lldap-service-group.sh apply > "$T/svc2.log" 2>&1 && ! grep -q 'adicionada' "$T/svc2.log" && pass "apply idempotente (nada a fazer)" || fail "apply: $(cat "$T/svc2.log")"
+swlog to-ldap > "$T/iso-ok.log" 2>&1 && grep -q PLANO "$T/iso-ok.log" && grep -q 'users_filter exclui service-accounts' "$T/iso-ok.log" && pass "pré-flight APROVADO com tudo correto (plano exibido)" || fail "pré-flight não aprovou: $(tail -4 "$T/iso-ok.log")"
+printf '{"query":"mutation{deleteUser(userId:\\"gateway-api\\"){ok}}"}' | lg > /dev/null
+svc_status > "$T/svc3.log" 2>&1 && grep -q "conta opcional 'gateway-api' não existe" "$T/svc3.log" && pass "conta opcional inexistente (gateway-api removida) é ignorada: status continua 0" || fail "opcional ausente: $(cat "$T/svc3.log")"
+env "${LABENV[@]}" bash scripts/lldap-service-group.sh status | grep -v '^\[--\]' | grep -qE 'maria|segredo' && fail "saída do status com dado indevido" || pass "saída do status só lista nomes de contas (sem senhas)"
+
 # ------------------------------------------------------------------------------------------------ P3
 log "P3: status e plano (sem --apply)"
 ENV_SHA=$(sha "$R/accessgateway.env")
@@ -307,6 +355,15 @@ grep -q 'voltando ao banco anterior' "$T/r-seed.log" && pass "o script reverteu 
 wait_for lldap-healthy is_health "$L" healthy && [ "$(sha "$R/data/lldap/users.db")" = "$DB_SHA2" ] && pass "LLDAP healthy com o banco de antes da tentativa (mesmo sha256)" || fail "banco não foi reposto"
 [ "$(ident "$A")" = "$AUTH_ID3" ] && pass "Authelia ainda o mesmo container" || fail "Authelia mudou"
 h sw-post-restore
+
+log "P9a: to-file não depende do grupo service-accounts (rollback preservado com o LDAP/grupo com problemas)"
+g_del authelia service-accounts
+svc_status > /dev/null 2>&1 && fail "status aprovou com a authelia fora do grupo" || pass "com a authelia fora do grupo o status bloqueia (saída 1)"
+ENV_SHA3=$(sha "$R/accessgateway.env"); ID3=$(ident "$A")
+swlog to-file > "$T/p9a.log" 2>&1 && grep -q PLANO "$T/p9a.log" && ! grep -qi 'service-accounts' "$T/p9a.log" && [ "$(sha "$R/accessgateway.env")" = "$ENV_SHA3" ] && [ "$(ident "$A")" = "$ID3" ] \
+  && pass "to-file (plano) funciona com o grupo quebrado e não consulta o grupo" || fail "to-file bloqueado pelo grupo: $(tail -3 "$T/p9a.log")"
+g_add authelia service-accounts
+svc_status > /dev/null 2>&1 && pass "associação da authelia restaurada" || fail "restauração da associação"
 
 # ------------------------------------------------------------------------------------------------ P9
 log "P9: rollback para o backend file (to-file)"
