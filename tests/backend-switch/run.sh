@@ -105,6 +105,7 @@ hash_of() { docker run --rm --network none "$AUTHELIA_IMAGE" authelia crypto has
   printf "  ana:\n    disabled: true\n    displayname: 'Ana'\n    password: '%s'\n    email: 'ana@example.test'\n    groups:\n      - 'home-user'\n" "$(hash_of Lab-File-ana)"
   printf "  joao:\n    disabled: false\n    displayname: 'João Pereira'\n    password: '%s'\n    email: 'joao@example.test'\n    groups:\n      - 'home-user'\n" "$(hash_of Lab-File-joao)"
   printf "  rita:\n    disabled: false\n    displayname: 'Rita'\n    password: '%s'\n    email: 'rita@example.test'\n    groups:\n      - 'home-user'\n" "$(hash_of Lab-File-rita)"
+  printf "  carlos:\n    disabled: false\n    displayname: 'Carlos'\n    password: '%s'\n    email: 'carlos@example.test'\n    groups:\n      - 'home-user'\n" "$(hash_of Lab-File-carlos)"
 } > "$R/data/authelia/users_database.yml"
 USERS_SHA0=$(sha "$R/data/authelia/users_database.yml")
 printf 'GATEWAY_MODE=lab\nGATEWAY_ROOT=%s\n' "$ROOT" > "$R/accessgateway.env"
@@ -185,11 +186,28 @@ if [ "$REAL" = 1 ]; then
   ! grep -rqF 'Lab-Tty-rita' "$OUT/scripts.log" "$T"/*.log 2> /dev/null && pass "TTY real: a senha digitada não aparece em nenhum log" || fail "senha digitada no terminal vazou em log"
 fi
 
+# T09.3.9b.9: migração INTERROMPIDA (usuário criado no LLDAP, mas sem grupos e sem senha). A reexecução simples não define senha
+# (o usuário "já existe"); a recuperação documentada é --reset-password. Simulada criando o usuário só com o createUser.
+lgq() { # consulta GraphQL como admin dentro do container do LLDAP (JSON na entrada padrão)
+  docker exec -i "$L" sh -c '
+    Q=$(cat); T=$(jq -n --rawfile p /secrets/ADMIN_PASSWORD "{username:\"admin\",password:(\$p|rtrimstr(\"\n\"))}" \
+      | curl -sf -X POST -H "Content-Type: application/json" --data-binary @- http://localhost:17170/auth/simple/login | jq -r .token)
+    printf %s "$Q" | curl -sf -H "Authorization: Bearer $T" -H "Content-Type: application/json" --data-binary @- http://localhost:17170/api/graphql'
+}
+printf '{"query":"mutation{createUser(user:{id:\\"carlos\\",email:\\"carlos@example.test\\",displayName:\\"Carlos\\"}){id}}"}' | lgq > /dev/null
+lab bash scripts/lldap-migrate.sh users --only carlos --password-mode generate > "$T/int1.log" 2>&1 \
+  && grep -q 'já existe no LLDAP' "$T/int1.log" && [ ! -e "$R/secrets/migration/carlos.password" ] \
+  && pass "migração interrompida: a reexecução completa os grupos, mas NÃO define senha (usuário já existia) — comportamento documentado" || fail "interrompida (1): $(tail -3 "$T/int1.log")"
+lab bash scripts/lldap-migrate.sh verify carlos > "$T/int2.log" 2>&1 \
+  && pass "verify NÃO acusa a falta de senha (limite conhecido: confira o login com a senha antes do cutover)" || fail "verify após interrupção: $(tail -2 "$T/int2.log")"
+lab bash scripts/lldap-migrate.sh users --only carlos --password-mode generate --reset-password > "$T/int3.log" 2>&1 && [ -s "$R/secrets/migration/carlos.password" ] \
+  && lldap_pw_ok carlos "$(cat "$R/secrets/migration/carlos.password")" && lab bash scripts/lldap-migrate.sh verify carlos > /dev/null 2>&1 \
+  && pass "recuperação: --reset-password define a senha, o usuário autentica no LLDAP e o verify passa" || fail "recuperação: $(tail -3 "$T/int3.log")"
 PW_SHA=$(cat "$R"/secrets/migration/*.password | sha256sum)
 M3_RC=0
 lab bash scripts/lldap-migrate.sh users --email diego=diego@example.test --password-mode generate 2>&1 | tee -a "$OUT/scripts.log" > "$T/m3.log" || M3_RC=$?
-[ "$M3_RC" = 0 ] && [ "$(cat "$R"/secrets/migration/*.password | sha256sum)" = "$PW_SHA" ] && [ "$(grep -c 'já existe no LLDAP' "$T/m3.log")" = 5 ] && lldap_pw_ok joao Lab-Prompt-joao-2 \
-  && pass "migração idempotente: termina sem erro, os 5 usuários já existem, nenhum é recriado nem tem a senha trocada" || fail "reexecução: rc=$M3_RC, $(grep -c 'já existe' "$T/m3.log") de 5 existentes, $(tail -2 "$T/m3.log" | tr '\n' ' ')"
+[ "$M3_RC" = 0 ] && [ "$(cat "$R"/secrets/migration/*.password | sha256sum)" = "$PW_SHA" ] && [ "$(grep -c 'já existe no LLDAP' "$T/m3.log")" = 6 ] && lldap_pw_ok joao Lab-Prompt-joao-2 \
+  && pass "migração idempotente: termina sem erro, os 6 usuários já existem, nenhum é recriado nem tem a senha trocada" || fail "reexecução: rc=$M3_RC, $(grep -c 'já existe' "$T/m3.log") de 6 existentes, $(tail -2 "$T/m3.log" | tr '\n' ' ')"
 lab bash scripts/lldap-migrate.sh verify > "$T/v.log" 2>&1 && pass "verify: nomes, e-mails, grupos (ana em gateway-disabled) e conta de serviço equivalentes ($(grep -c PASS "$T/v.log") verificações)" || fail "verify: $(grep FAIL "$T/v.log" | head -3)"
 [ "$(sha "$R/data/authelia/users_database.yml")" = "$USERS_SHA0" ] && pass "users_database.yml inalterado pela migração" || fail "users_database.yml mudou"
 [ "$(ident "$A")" = "$AUTH_ID0" ] && pass "a migração não tocou o Authelia" || fail "Authelia mudou na migração"
