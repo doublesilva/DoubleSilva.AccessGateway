@@ -16,3 +16,6 @@ ProtectSystem=strict
 ReadOnlyPaths=/srv/accessgateway/secrets
 ProtectKernelTunables=true
 ProtectControlGroups=true
+# T09.3.9b.4: guarda só o resultado "correto" do isolamento entre execuções (reconsulta a cada 5 min); apagado no reboot
+RuntimeDirectory=accessgateway-lldap-health
+RuntimeDirectoryPreserve=yes

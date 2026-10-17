@@ -64,7 +64,8 @@ ldap_bind() {
 }
 user_exists() { [ "$(printf '{"query":"{users{id}}"}' | gql "any(.data.users[]; .id == \"$ACCOUNT\")")" = true ]; }
 group_id() { printf '{"query":"{groups{id displayName}}"}' | gql ".data.groups[] | select(.displayName == \"$GROUP\") | .id"; }
-member_groups() { printf '{"query":"{user(userId:\\"%s\\"){groups{displayName}}}"}' "$ACCOUNT" | gql '[.data.user.groups[].displayName] | sort | join(",")'; }
+# O grupo service-accounts (isolamento, T09.3.9b.2; gerido por lldap-service-group.sh) é permitido além de lldap_password_manager e não conta aqui.
+member_groups() { printf '{"query":"{user(userId:\\"%s\\"){groups{displayName}}}"}' "$ACCOUNT" | gql '[.data.user.groups[].displayName | select(. != "service-accounts")] | sort | join(",")'; }
 random_password() { local v; v=$(head -c 2048 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9'); printf %s "${v:0:${1:-48}}"; }
 require_lldap() {
   [ "$(docker inspect -f '{{.State.Health.Status}}' "$GREEN_LLDAP" 2> /dev/null)" = healthy ] || die "$GREEN_LLDAP não está healthy"

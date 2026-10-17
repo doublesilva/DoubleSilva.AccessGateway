@@ -80,6 +80,14 @@ sal apply > "$T/a2.log" 2>&1 && [ "$(sha256sum "$PW" | cut -d' ' -f1)" = "$SHA1"
   && ok "reexecução: nada recriado, segredo mantido, bind OK" || bad "idempotência: $(tail -4 "$T/a2.log")"
 [ "$(users_list)" = "$(printf '%s\n' admin alvo authelia | sort | paste -sd, -)" ] && ok "reexecução não duplicou nem alterou usuários" || bad "usuários após reexecução"
 
+echo "== 3b. o grupo service-accounts (isolamento, T09.3.9b.2) é compatível com o mínimo privilégio"
+gqlq '{"query":"mutation{createGroup(name:\"service-accounts\"){id}}"}' > /dev/null
+SGID=$(gqlq '{"query":"{groups{id displayName}}"}' | jq -r '.data.groups[] | select(.displayName == "service-accounts") | .id')
+gqlq "{\"query\":\"mutation{addUserToGroup(userId:\\\"authelia\\\",groupId:$SGID){ok}}\"}" > /dev/null
+sal status > "$T/s2b.log" 2>&1 && ok "status continua OK com a conta também em service-accounts" || bad "status com service-accounts: $(cat "$T/s2b.log")"
+sal apply > "$T/a2b.log" 2>&1 && ! grep -qE 'criada|gerado|definida' "$T/a2b.log" && ok "apply continua idempotente (não recusa nem remove service-accounts)" || bad "apply com service-accounts: $(tail -3 "$T/a2b.log")"
+gqlq "{\"query\":\"mutation{removeUserFromGroup(userId:\\\"authelia\\\",groupId:$SGID){ok}}\"}" > /dev/null
+
 echo "== 4. bind LDAP real na porta 3890 (cliente Python na rede interna)"
 BIND=$(cat <<'EOF'
 import socket, sys

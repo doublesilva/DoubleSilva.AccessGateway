@@ -90,7 +90,8 @@ systemctl show accessgateway-lldap-health.service -p Result -p ExecMainStatus | 
 echo "== D. cadência do timer (1 min)"
 N0=$(hb_count); sleep 75; N1=$(hb_count)
 [ "$N1" -gt "$N0" ] && ok "novo heartbeat sem intervenção ($N0 → $N1 em 75 s)" || bad "timer não disparou ($N0 → $N1)"
-systemctl list-timers accessgateway-lldap-health.timer --no-pager | grep -q accessgateway-lldap-health && ok "timer listado com próximo disparo" || bad "list-timers"
+LT=0; for _ in $(seq 1 15); do systemctl list-timers accessgateway-lldap-health.timer --no-pager | grep -q accessgateway-lldap-health && { LT=1; break; }; sleep 1; done  # com o serviço em execução o timer ainda não tem próximo disparo
+[ "$LT" = 1 ] && ok "timer listado com próximo disparo" || bad "list-timers"
 
 echo "== E. segredos"
 J=$(journalctl -u accessgateway-lldap-health --no-pager -o cat 2>&1; systemctl status accessgateway-lldap-health.service --no-pager 2>&1 || true)
@@ -116,6 +117,52 @@ systemctl reset-failed accessgateway-lldap-health.service; systemctl start acces
 cp -p /tmp/push.ok $PUSH; systemctl reset-failed accessgateway-lldap-health.service; systemctl start accessgateway-lldap-health.service && journalctl -u accessgateway-lldap-health -n 8 --no-pager -o cat | grep -q 'enviado ao Kuma: status=up (HTTP 200, ok:true)' && ok "de volta ao alias kuma.home: entrega confirmada (HTTP 200, ok:true)" || bad "volta ao alias"
 mv $PUSH /tmp/push.bak; N=$(hb_count); systemctl start accessgateway-lldap-health.service 2> /dev/null || true; sleep 2; [ "$(hb_count)" = "$N" ] && ok "sem o arquivo de push o serviço nem executa (ConditionPathExists): o Kuma fica sem heartbeat → alerta" || bad "heartbeat sem push.conf"
 mv /tmp/push.bak $PUSH
+
+echo "== F2. isolamento das contas técnicas (T09.3.9b.4): LLDAP real, lldap-service-group.sh real, unit real"
+gq() { # consulta GraphQL como admin dentro do container (a senha do admin só existe lá)
+  docker exec -i -e F="${1:-.}" accessgateway-lldap sh -c '
+    Q=$(cat); T=$(jq -n --rawfile p /secrets/ADMIN_PASSWORD "{username:\"admin\",password:(\$p|rtrimstr(\"\n\"))}" \
+      | curl -sf -X POST -H "Content-Type: application/json" --data-binary @- http://localhost:17170/auth/simple/login | jq -r .token)
+    printf %s "$Q" | curl -sf -H "Authorization: Bearer $T" -H "Content-Type: application/json" --data-binary @- http://localhost:17170/api/graphql | jq -r "$F"'
+}
+gidof() { printf '{"query":"{groups{id displayName}}"}' | gq ".data.groups[] | select(.displayName == \"$1\") | .id"; }
+gadd() { printf '{"query":"mutation{addUserToGroup(userId:\\"%s\\",groupId:%s){ok}}"}' "$1" "$(gidof "$2")" | gq > /dev/null; }
+gdel() { printf '{"query":"mutation{removeUserFromGroup(userId:\\"%s\\",groupId:%s){ok}}"}' "$1" "$(gidof "$2")" | gq > /dev/null; }
+expire() { sed -i "s/^[0-9]* ok\$/$(( $(date +%s) - 400 )) ok/" /run/accessgateway-lldap-health/isolation 2> /dev/null || true; }
+ISOF=/run/accessgateway-lldap-health/isolation
+status_of() { fire | grep -o 'status=[a-z]*&msg=[a-z-]*'; }
+printf 'GATEWAY_MODE=lab\n' > $R/accessgateway.env
+r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && [ ! -e $ISOF ] && ok "backend file (antes do cutover): UP e o grupo nem é consultado (sem estado gravado)" || bad "backend file: $r"
+printf 'GATEWAY_AUTH_BACKEND=ldap\n' >> $R/accessgateway.env
+r=$(status_of); [[ "$r" == "status=down&msg=service-accounts-incompleto" ]] && ok "backend ldap + grupo service-accounts AUSENTE → DOWN service-accounts-incompleto" || bad "grupo ausente: $r"
+grep -q ' bad$' $ISOF && ok "estado gravado em /run (RuntimeDirectory da unit): 'bad'" || bad "estado: $(cat $ISOF 2>&1)"
+[ "$(stat -c '%U:%G %a' /run/accessgateway-lldap-health)" = "root:root 755" ] && ok "diretório de estado root:root, criado pela unit" || bad "dir de estado $(stat -c '%U:%G %a' /run/accessgateway-lldap-health)"
+bash $APP/scripts/lldap-service-group.sh apply > /dev/null 2>&1
+r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && ok "grupo criado com a conta técnica (e admin): UP já no disparo seguinte (a falha não ficou em cache)" || bad "após apply: $r"
+grep -q ' ok$' $ISOF && ok "estado: 'ok' em cache" || bad "estado ok"
+printf '{"query":"mutation{createUser(user:{id:\\"maria\\",email:\\"maria@example.test\\"}){id}}"}' | gq > /dev/null; gadd maria service-accounts
+r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && ok "humano colocado no grupo dentro dos 5 min: ainda UP (limite conhecido: o 'ok' recente fica em cache)" || bad "cache: $r"
+expire; r=$(status_of); [[ "$r" == "status=down&msg=service-accounts-incompleto" ]] && ok "cache vencido: membro humano no grupo → DOWN" || bad "humano: $r"
+r=$(status_of); [[ "$r" == "status=down&msg=service-accounts-incompleto" ]] && ok "o DOWN persiste a cada disparo (não é cacheado como UP)" || bad "persistência: $r"
+gdel maria service-accounts
+r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && ok "humano removido: UP no disparo seguinte" || bad "recuperação: $r"
+gdel authelia service-accounts; expire
+r=$(status_of); [[ "$r" == "status=down&msg=service-accounts-incompleto" ]] && ok "conta técnica obrigatória (authelia) fora do grupo → DOWN" || bad "authelia fora: $r"
+gadd authelia service-accounts
+r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && ok "associação recolocada: UP" || bad "authelia de volta: $r"
+printf '{"query":"mutation{createUser(user:{id:\\"gateway-api\\",email:\\"gateway-api@example.test\\"}){id}}"}' | gq > /dev/null; expire
+r=$(status_of); [[ "$r" == "status=down&msg=service-accounts-incompleto" ]] && ok "conta técnica opcional existente (gateway-api) fora do grupo → DOWN" || bad "gateway-api: $r"
+gadd gateway-api service-accounts
+r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && ok "gateway-api no grupo: UP" || bad "gateway-api no grupo: $r"
+expire; docker pause accessgateway-lldap > /dev/null; r=$(status_of); docker unpause accessgateway-lldap > /dev/null
+[[ "$r" == status=down\&msg=* && "$r" != *service-accounts-incompleto ]] && ok "LLDAP indisponível: DOWN com o motivo atual ($r), não interpretado como isolamento correto" || bad "LLDAP pausado: $r"
+for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' accessgateway-lldap)" = healthy ] && break; sleep 1; done
+expire; r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && ok "LLDAP de volta: UP" || bad "LLDAP de volta: $r"
+J=$(journalctl -u accessgateway-lldap-health --no-pager -o cat 2>&1)
+grep -qiE 'maria|gateway-api|authelia' <<< "$(grep -o 'msg=[^ &]*' "$KLOG")" && bad "nomes de contas na mensagem ao Kuma" || ok "a mensagem ao Kuma não contém nomes de contas"
+grep -q "$(cat $R/secrets/lldap/ADMIN_PASSWORD)" <<< "$J" && bad "senha do admin no journal" || ok "senha do admin ausente do journal"
+grep -q "$TOKEN" <<< "$J" && bad "token no journal" || ok "token ausente do journal"
+printf 'GATEWAY_MODE=lab\n' > $R/accessgateway.env
 
 echo "== G. rollback independente do monitor"
 bash infra/lldap-monitor/install.sh --revert > /tmp/rev.log 2>&1 && ok "--revert concluído" || bad "revert: $(tail -3 /tmp/rev.log)"

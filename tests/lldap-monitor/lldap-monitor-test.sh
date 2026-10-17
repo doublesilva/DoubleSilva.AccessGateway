@@ -53,7 +53,7 @@ MON="bash /repo/infra/lldap-monitor/lldap-health-push"
 run() { # [env...] → saída em /tmp/o.log, código em $RC
   RC=0; env KUMA_PUSH_CONFIG=/tmp/push.conf KUMA_CACERT=/nonexistent "$@" $MON > /tmp/o.log 2>&1 || RC=$?
 }
-reset() { rm -f "$ST"/*; echo healthy > "$ST/health"; echo 0 > "$ST/hc_rc"; printf %s senha-ficticia-do-servico > "$ST/bind_pw"; : > "$ST/calls.log"; : > "$ST/curl.log"; }
+reset() { rm -rf "$ST/state"; rm -f "$ST"/*; echo healthy > "$ST/health"; echo 0 > "$ST/hc_rc"; printf %s senha-ficticia-do-servico > "$ST/bind_pw"; : > "$ST/calls.log"; : > "$ST/curl.log"; }
 sent() { grep -c "status=$1" "$ST/curl.log" || true; }
 
 # 1. saudável
@@ -100,6 +100,69 @@ reset; run LLDAP_MONITOR_DRY_RUN=1
 check "dry-run: não chama o curl e informa o resultado" bash -c "[ $RC = 0 ] && [ ! -s $ST/curl.log ] && grep -q 'dry-run' /tmp/o.log"
 reset; echo unhealthy > "$ST/health"; run LLDAP_MONITOR_DRY_RUN=1
 check "dry-run com LLDAP doente: saída 1 sem enviar" bash -c "[ $RC = 1 ] && [ ! -s $ST/curl.log ]"
+
+# 4b. isolamento das contas técnicas (T09.3.9b.4): reaproveita o contrato de lldap-service-group.sh status (0 = correto)
+cat > /tmp/iso-stub.sh <<'EOS'
+#!/bin/bash
+# stub de lldap-service-group.sh: $ST/iso_rc = código de saída; $ST/iso_hang = dorme; conta as execuções em $ST/iso_calls
+echo x >> "$ST/iso_calls"
+[ ! -e "$ST/iso_hang" ] || sleep 30
+exit "$(cat "$ST/iso_rc" 2>/dev/null || echo 0)"
+EOS
+chmod +x /tmp/iso-stub.sh
+ISO=(LLDAP_ISOLATION=always LLDAP_ISOLATION_SCRIPT=/tmp/iso-stub.sh LLDAP_MONITOR_STATE_DIR=/tmp/st/state LLDAP_ISOLATION_TIMEOUT=3)
+iso_calls() { wc -l < "$ST/iso_calls" 2>/dev/null || echo 0; }
+reset; run "${ISO[@]}"
+check "isolamento correto (status 0): saída 0, push status=up msg=ok" bash -c "[ $RC = 0 ] && grep -q 'status=up' $ST/curl.log && grep -q 'msg=ok' $ST/curl.log"
+for rc in 1 2 127; do
+  reset; echo $rc > "$ST/iso_rc"; run "${ISO[@]}"
+  check "status do grupo = $rc (grupo ausente / obrigatória, opcional ou humano / uso incorreto): DOWN service-accounts-incompleto" bash -c "[ $RC = 1 ] && grep -q 'status=down' $ST/curl.log && grep -q 'msg=service-accounts-incompleto' $ST/curl.log"
+done
+reset; run "${ISO[@]}" LLDAP_ISOLATION_SCRIPT=/tmp/nao-existe.sh
+check "script de verificação ausente com isolamento exigido: DOWN (nunca 'correto')" bash -c "[ $RC = 1 ] && grep -q 'msg=service-accounts-incompleto' $ST/curl.log"
+reset; touch "$ST/iso_hang"; T0=$(date +%s); run "${ISO[@]}"; T1=$(date +%s)
+check "consulta travada (timeout): DOWN dentro do limite, sem ficar pendurado ($((T1 - T0)) s)" bash -c "[ $RC = 1 ] && grep -q 'msg=service-accounts-incompleto' $ST/curl.log && [ $((T1 - T0)) -lt 15 ]"
+reset; echo 1 > "$ST/iso_rc"; run "${ISO[@]}"
+check "resultado incorreto é gravado como 'bad' no estado" bash -c "grep -q ' bad\$' $ST/state/isolation"
+# as verificações atuais têm precedência e o isolamento não é consultado quando elas falham
+reset; echo unhealthy > "$ST/health"; run "${ISO[@]}"
+check "container unhealthy: DOWN container-unhealthy, isolamento nem consultado, estado não gravado" bash -c "[ $RC = 1 ] && grep -q 'msg=container-unhealthy' $ST/curl.log && [ ! -e $ST/iso_calls ] && [ ! -e $ST/state/isolation ]"
+reset; echo 1 > "$ST/hc_rc"; run "${ISO[@]}"
+check "healthcheck falho: DOWN healthcheck-falhou (motivo atual preservado)" bash -c "grep -q 'msg=healthcheck-falhou' $ST/curl.log && [ ! -e $ST/iso_calls ]"
+reset; printf %s outra > "$ST/bind_pw"; run "${ISO[@]}"
+check "bind recusado: DOWN conta-de-servico-recusada (motivo atual preservado)" bash -c "grep -q 'msg=conta-de-servico-recusada' $ST/curl.log && [ ! -e $ST/iso_calls ]"
+# periodicidade: "correto" em cache por 5 min; "incorreto" nunca fica em cache
+reset; run "${ISO[@]}"; run "${ISO[@]}"; run "${ISO[@]}"
+check "3 execuções seguidas com isolamento correto: o grupo é consultado 1 vez só (cache do 'correto')" bash -c "[ \$(wc -l < $ST/iso_calls) = 1 ] && [ \$(grep -c 'status=up' $ST/curl.log) = 3 ]"
+echo 1 > "$ST/iso_rc"; run "${ISO[@]}"
+check "deriva dentro dos 5 min: o 'correto' em cache ainda vale (limite conhecido, no máximo o intervalo)" bash -c "[ $RC = 0 ] && [ \$(wc -l < $ST/iso_calls) = 1 ]"
+sed -i "s/^[0-9]* ok$/$(( $(date +%s) - 400 )) ok/" "$ST/state/isolation"
+run "${ISO[@]}"
+check "cache vencido (>300 s): reconsulta e detecta a deriva: DOWN" bash -c "[ $RC = 1 ] && grep -q 'msg=service-accounts-incompleto' $ST/curl.log && [ \$(wc -l < $ST/iso_calls) = 2 ]"
+run "${ISO[@]}"; run "${ISO[@]}"
+check "depois de detectada, a falha NÃO fica em cache: cada execução reconsulta e continua DOWN (3 consultas a mais)" bash -c "[ \$(wc -l < $ST/iso_calls) = 4 ] && [ \$(grep -c 'msg=service-accounts-incompleto' $ST/curl.log) = 3 ]"
+echo 0 > "$ST/iso_rc"; run "${ISO[@]}"
+check "recuperação do isolamento: UP já na execução seguinte (sem esperar 5 min)" bash -c "[ $RC = 0 ] && tail -1 $ST/curl.log | grep -q 'status=up'"
+reset; run "${ISO[@]}" LLDAP_ISOLATION_INTERVAL=0; run "${ISO[@]}" LLDAP_ISOLATION_INTERVAL=0
+check "intervalo 0 desliga o cache (consulta a cada execução)" bash -c "[ \$(wc -l < $ST/iso_calls) = 2 ]"
+# antes do cutover (backend file) o isolamento não é exigido; com ldap é
+printf 'GATEWAY_MODE=lab\n' > /tmp/gw.env
+reset; echo 1 > "$ST/iso_rc"; run LLDAP_ISOLATION_SCRIPT=/tmp/iso-stub.sh LLDAP_MONITOR_STATE_DIR=/tmp/st/state GATEWAY_ENV_FILE=/tmp/gw.env
+check "backend file (antes do cutover): grupo incompleto NÃO derruba o monitor e nem é consultado" bash -c "[ $RC = 0 ] && grep -q 'status=up' $ST/curl.log && [ ! -e $ST/iso_calls ]"
+printf 'GATEWAY_AUTH_BACKEND=ldap\n' > /tmp/gw.env
+reset; echo 1 > "$ST/iso_rc"; run LLDAP_ISOLATION_SCRIPT=/tmp/iso-stub.sh LLDAP_MONITOR_STATE_DIR=/tmp/st/state GATEWAY_ENV_FILE=/tmp/gw.env
+check "backend ldap (depois do cutover): grupo incompleto ⇒ DOWN (modo auto)" bash -c "[ $RC = 1 ] && grep -q 'msg=service-accounts-incompleto' $ST/curl.log"
+reset; echo 0 > "$ST/iso_rc"; run LLDAP_ISOLATION_SCRIPT=/tmp/iso-stub.sh LLDAP_MONITOR_STATE_DIR=/tmp/st/state GATEWAY_ENV_FILE=/tmp/gw.env
+check "backend ldap com isolamento correto ⇒ UP" bash -c "[ $RC = 0 ] && grep -q 'status=up' $ST/curl.log"
+reset; echo 1 > "$ST/iso_rc"; run LLDAP_ISOLATION=off LLDAP_ISOLATION_SCRIPT=/tmp/iso-stub.sh GATEWAY_ENV_FILE=/tmp/gw.env
+check "LLDAP_ISOLATION=off desliga a verificação (reversível sem trocar o script)" bash -c "[ $RC = 0 ] && [ ! -e $ST/iso_calls ]"
+# entrega continua exigindo 200 + ok:true também com o motivo novo
+reset; echo 1 > "$ST/iso_rc"; echo 302 > "$ST/kuma_code"; echo '<a>Found</a>' > "$ST/kuma_body"; run "${ISO[@]}"
+check "DOWN do isolamento + HTTP 302 na entrega: falha de entrega (saída 2), nunca 'enviado'" bash -c "[ $RC = 2 ] && grep -q 'HTTP 302' /tmp/o.log && ! grep -q 'enviado ao Kuma' /tmp/o.log"
+# segredos: nada de senha/token na saída, nos argumentos do curl e no estado
+reset; echo 1 > "$ST/iso_rc"; run "${ISO[@]}"
+check "sem token, URL ou senha na saída, no argv do curl e no arquivo de estado" bash -c "! grep -q -e '$TOKEN' -e 'senha-ficticia' /tmp/o.log $ST/curl.log $ST/state/isolation && ! grep -q 'api/push' /tmp/o.log"
+check "a mensagem enviada ao Kuma só contém o motivo fixo (sem nomes de contas)" bash -c "grep -o 'msg=[^ ]*' $ST/curl.log | sort -u | grep -qx 'msg=service-accounts-incompleto'"
 
 # 5. independência do Authelia (código)
 # (o nome do arquivo da CA, caddy-local-root.crt, é só o certificado usado para validar o TLS do Kuma)
