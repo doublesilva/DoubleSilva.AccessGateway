@@ -3,7 +3,8 @@
 # users_database.yml; só o diretório LLDAP. Preparado — NÃO executado em produção sem autorização.
 #
 #   lldap-migrate.sh prepare [--reset-service-password]
-#       grupos home-admin, home-user e gateway-disabled; segredo secrets/authelia/LDAP_PASSWORD (gerado se faltar,
+#       grupos home-admin, home-user e gateway-disabled; a conta de serviço e o segredo LDAP_PASSWORD vêm do
+#       scripts/lldap-service-account.sh apply (independente da migração; T09.3.9a.6) (segredo gerado se faltar,
 #       root 600); conta de serviço "authelia" em lldap_password_manager com essa senha
 #   lldap-migrate.sh users [--only usuário] [--email usuário=endereço]... [--password-mode prompt|generate]
 #                          [--reset-password]
@@ -94,24 +95,10 @@ cmd_prepare() {
     if [ -n "$(group_id "$g")" ]; then log "grupo $g: já existe"
     else printf '{"query":"mutation{createGroup(name:\\"%s\\"){id}}"}' "$g" | gql > /dev/null; log "grupo $g: criado"; fi
   done
-  local new_secret=0
-  if [ ! -s "$LDAP_PASSWORD_FILE" ]; then
-    random_password 48 > "$LDAP_PASSWORD_FILE"; chmod 600 "$LDAP_PASSWORD_FILE"
-    [ "${ALLOW_NON_ROOT:-}" = 1 ] || chown root:root "$LDAP_PASSWORD_FILE"
-    new_secret=1; log "segredo secrets/authelia/LDAP_PASSWORD gerado (48 caracteres, valor não exibido)"
-  fi
-  if user_exists authelia; then
-    log "conta de serviço authelia: já existe"
-  else
-    printf '%s' '{"query":"mutation{createUser(user:{id:\"authelia\",email:\"authelia-service@home.doublesilva.com\",displayName:\"Authelia (conta de serviço)\"}){id}}"}' | gql > /dev/null
-    log "conta de serviço authelia: criada"; reset=1
-  fi
-  add_to_group authelia lldap_password_manager
-  if [ "$reset" = 1 ] || [ "$new_secret" = 1 ]; then
-    set_password authelia < "$LDAP_PASSWORD_FILE"; log "senha da conta de serviço definida a partir de LDAP_PASSWORD"
-  fi
-  lldap_login authelia < "$LDAP_PASSWORD_FILE" && log "[OK] conta de serviço autentica com LDAP_PASSWORD" \
-    || die "a conta de serviço não autentica com LDAP_PASSWORD (use --reset-service-password)"
+  # Conta técnica "authelia" e LDAP_PASSWORD: procedimento próprio e independente (T09.3.9a.6), reaproveitado aqui.
+  local sa_args=(apply)
+  [ "$reset" = 1 ] && sa_args+=(--reset-password)
+  bash "$HERE/lldap-service-account.sh" "${sa_args[@]}"
 }
 
 # --- users --------------------------------------------------------------------------------------------------------

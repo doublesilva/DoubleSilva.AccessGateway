@@ -31,8 +31,10 @@ case "$1" in
     echo "exec $*" >> "$ST/calls.log"
     case "$*" in
       *"/app/lldap healthcheck"*) exit "$(cat "$ST/hc_rc" 2>/dev/null || echo 0)" ;;
-      *"-i"*"-e U=authelia"*) # a senha chega pela ENTRADA PADRÃO (nunca em argv)
-        got=$(cat); [ "$got" = "$(cat "$ST/bind_pw")" ] ;;
+      *"nc -w 3 127.0.0.1 3890"*) # requisição BER pela ENTRADA PADRÃO (a senha nunca vai em argv)
+        cat > "$ST/req"
+        if grep -aqF -- "$(cat "$ST/bind_pw")" "$ST/req"; then printf '\x30\x0c\x02\x01\x01\x61\x07\x0a\x01\x00\x04\x00\x04\x00'
+        else printf '\x30\x0c\x02\x01\x01\x61\x07\x0a\x01\x31\x04\x00\x04\x00'; fi ;;
       *) exit 99 ;;
     esac ;;
   *) echo "docker stub: não suportado: $*" >&2; exit 2 ;;
