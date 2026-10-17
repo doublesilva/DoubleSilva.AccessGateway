@@ -64,10 +64,21 @@ fi
 cacert=()
 [ -r "$KUMA_CACERT" ] && cacert=(--cacert "$KUMA_CACERT")
 # --config: a URL (com o token) não aparece em argv nem na saída; --get envia os dados na query do push.
-if ! curl -sS --max-time 10 --fail -o /dev/null --config "$KUMA_PUSH_CONFIG" "${cacert[@]}" --get \
-     --data-urlencode "status=$status" --data-urlencode "msg=$msg" --data-urlencode "ping=$ping" 2>/dev/null; then
+# Só conta como entregue a resposta do PRÓPRIO Kuma: HTTP 200 com {"ok":true}. Redirecionamento não é seguido nem aceito
+# (T09.3.9a.8.1: no host kuma.home.doublesilva.com o push volta 302 para o Authelia; o alias sem SSO é https://kuma.home).
+resp=$(curl -sS --max-time 10 --proto =https --max-redirs 0 -o - -w '\n%{http_code}' --config "$KUMA_PUSH_CONFIG" "${cacert[@]}" --get \
+     --data-urlencode "status=$status" --data-urlencode "msg=$msg" --data-urlencode "ping=$ping" 2>/dev/null) || {
   log "ERRO: não foi possível enviar o resultado ao Kuma"
   exit 2
+}
+code=${resp##*$'\n'}
+body=${resp%"$code"}
+if [ "$code" != 200 ] || ! grep -qE '"ok"[[:space:]]*:[[:space:]]*true' <<< "$body"; then
+  case "$code" in
+    3??) log "ERRO: o Kuma não recebeu o heartbeat: HTTP $code (redirecionamento; a URL de push deve ser https://kuma.home/api/push/<token>, sem SSO)" ;;
+    *) log "ERRO: o Kuma não confirmou o heartbeat: HTTP $code $(grep -oE '"msg"[[:space:]]*:[[:space:]]*"[^"]{0,60}' <<< "$body" | head -1)" ;;
+  esac
+  exit 2
 fi
-log "enviado ao Kuma: status=$status"
+log "enviado ao Kuma: status=$status (HTTP 200, ok:true)"
 [ "$status" = up ]

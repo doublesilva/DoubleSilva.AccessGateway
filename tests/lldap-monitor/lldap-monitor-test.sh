@@ -43,7 +43,9 @@ EOF
 cat > "$BIN/curl" <<'EOF'
 #!/bin/bash
 echo "curl $*" >> "$ST/curl.log"
-[ ! -e "$ST/curl_fail" ] || exit 22
+[ ! -e "$ST/curl_fail" ] || exit 7
+# resposta simulada do Kuma (corpo + "\n" + código, como o -w '\n%{http_code}' do verificador)
+printf '%s\n%s' "$(cat "$ST/kuma_body" 2>/dev/null || echo '{"ok":true}')" "$(cat "$ST/kuma_code" 2>/dev/null || echo 200)"
 EOF
 chmod +x "$BIN/docker" "$BIN/curl"
 
@@ -80,6 +82,16 @@ printf %s senha-ficticia-do-servico > /srv/accessgateway/secrets/authelia/LDAP_P
 # 3. Kuma inacessível / configuração ausente
 reset; touch "$ST/curl_fail"; run
 check "Kuma inacessível: saída 2 e mensagem sem a URL" bash -c "[ $RC = 2 ] && grep -q 'não foi possível enviar' /tmp/o.log && ! grep -q '$TOKEN' /tmp/o.log"
+# T09.3.9a.8.1: só a confirmação do próprio Kuma conta como entrega
+reset; echo 302 > "$ST/kuma_code"; echo '<a href="https://auth.home.doublesilva.com/?rd=...">Found</a>' > "$ST/kuma_body"; run
+check "HTTP 302 (push na rota com SSO): saída 2, falha explícita com a rota certa, nunca 'enviado'" bash -c "[ $RC = 2 ] && grep -q 'HTTP 302' /tmp/o.log && grep -q 'https://kuma.home/api/push' /tmp/o.log && ! grep -q 'enviado ao Kuma' /tmp/o.log && ! grep -q '$TOKEN' /tmp/o.log"
+check "o redirecionamento não é seguido (--max-redirs 0, sem --location) e só HTTPS (--proto =https)" bash -c "grep -q -- '--max-redirs 0' $ST/curl.log && grep -q -- '--proto =https' $ST/curl.log && ! grep -qE -- ' -L | --location' $ST/curl.log"
+reset; echo 404 > "$ST/kuma_code"; echo '{"ok":false,"msg":"Monitor not found or not active."}' > "$ST/kuma_body"; run
+check "token inválido (404 ok:false do Kuma): saída 2 com o motivo do Kuma" bash -c "[ $RC = 2 ] && grep -q 'HTTP 404' /tmp/o.log && grep -q 'Monitor not found' /tmp/o.log && ! grep -q 'enviado ao Kuma' /tmp/o.log"
+reset; echo 200 > "$ST/kuma_code"; echo '<html>portal de login</html>' > "$ST/kuma_body"; run
+check "HTTP 200 sem {\"ok\":true} (ex.: página de login): saída 2, não conta como entregue" bash -c "[ $RC = 2 ] && ! grep -q 'enviado ao Kuma' /tmp/o.log"
+reset; echo 200 > "$ST/kuma_code"; echo '{"ok":true}' > "$ST/kuma_body"; run
+check "HTTP 200 {\"ok\":true}: saída 0 e 'enviado ao Kuma ... (HTTP 200, ok:true)'" bash -c "[ $RC = 0 ] && grep -q 'enviado ao Kuma: status=up (HTTP 200, ok:true)' /tmp/o.log"
 reset; RC=0; env KUMA_PUSH_CONFIG=/tmp/nao-existe $MON > /tmp/o.log 2>&1 || RC=$?
 check "arquivo de push ausente: saída 2, nada enviado" bash -c "[ $RC = 2 ] && [ ! -s $ST/curl.log ]"
 

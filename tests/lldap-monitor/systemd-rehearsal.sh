@@ -30,26 +30,39 @@ bash scripts/lldap-service-account.sh apply > /tmp/sa.log 2>&1 && bash scripts/l
 STARTED0=$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' accessgateway-lldap)
 PW_SHA0=$(sha256sum $R/secrets/authelia/LDAP_PASSWORD | cut -d' ' -f1)
 
-echo "== Kuma falso em HTTPS (CA própria, kuma.home.doublesilva.com → 127.0.0.1)"
+echo "== Kuma falso em HTTPS (CA própria; kuma.home e kuma.home.doublesilva.com → 127.0.0.1)"
 cd /tmp && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -subj "/CN=Lab CA" -days 2 > /dev/null 2>&1
-openssl req -newkey rsa:2048 -nodes -keyout srv.key -out srv.csr -subj "/CN=kuma.home.doublesilva.com" > /dev/null 2>&1
-printf 'subjectAltName=DNS:kuma.home.doublesilva.com\n' > ext.cnf
+openssl req -newkey rsa:2048 -nodes -keyout srv.key -out srv.csr -subj "/CN=kuma.home" > /dev/null 2>&1
+printf 'subjectAltName=DNS:kuma.home,DNS:kuma.home.doublesilva.com\n' > ext.cnf
 openssl x509 -req -in srv.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out srv.crt -days 2 -extfile ext.cnf > /dev/null 2>&1
 cp ca.crt /etc/homeautomation/certs/caddy-local-root.crt
-grep -q kuma.home.doublesilva.com /etc/hosts || echo "127.0.0.1 kuma.home.doublesilva.com" >> /etc/hosts
+grep -q " kuma.home$" /etc/hosts || echo "127.0.0.1 kuma.home kuma.home.doublesilva.com" >> /etc/hosts; printf %s "$TOKEN" > /tmp/kuma.token
 cat > /tmp/kuma.py <<'EOF'
 import http.server, ssl, sys
+TOKEN = open("/tmp/kuma.token").read().strip()
 class H(http.server.BaseHTTPRequestHandler):
+    # Como em produção (T09.3.9a.8.1): kuma.home.doublesilva.com passa pelo forward_auth → 302 ao Authelia;
+    # o alias kuma.home entrega o push ao Kuma: 200 {"ok":true} só para o token do monitor, 404 {"ok":false} para os demais.
     def do_GET(self):
-        open("/tmp/kuma.log", "a").write("api/push " + self.path + "\n") if self.path.startswith("/api/push/") else None
-        self.send_response(200 if self.path.startswith("/api/push/") else 404); self.end_headers(); self.wfile.write(b'{"ok":true}')
+        host = (self.headers.get("Host") or "").split(":")[0]
+        path = self.path.split("?", 1)[0]
+        if host == "kuma.home.doublesilva.com":
+            self.send_response(302); self.send_header("Location", "https://auth.home.doublesilva.com/?rd=x"); self.end_headers(); return
+        if path == "/api/push/" + TOKEN:
+            open("/tmp/kuma.log", "a").write("api/push " + self.path + "\n")
+            code, body = 200, b'{"ok":true}'
+        elif path.startswith("/api/push/"):
+            code, body = 404, b'{"ok":false,"msg":"Monitor not found or not active."}'
+        else:
+            code, body = 404, b'{}'
+        self.send_response(code); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
 s = http.server.HTTPServer(("0.0.0.0", 443), H)
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("/tmp/srv.crt", "/tmp/srv.key"); s.socket = c.wrap_socket(s.socket, server_side=True)
 s.serve_forever()
 EOF
 pkill -f /tmp/kuma.py || true; : > $KLOG; nohup python3 /tmp/kuma.py > /tmp/kuma.out 2>&1 &
-sleep 2; curl -s --cacert /etc/homeautomation/certs/caddy-local-root.crt -o /dev/null -w '%{http_code}' https://kuma.home.doublesilva.com/x | grep -q 404 && ok "Kuma falso responde em HTTPS com a CA de laboratório" || bad "Kuma falso"
+sleep 2; curl -s --cacert /etc/homeautomation/certs/caddy-local-root.crt -o /dev/null -w '%{http_code}' https://kuma.home/x | grep -q 404 && ok "Kuma falso responde em HTTPS com a CA de laboratório" || bad "Kuma falso"
 : > $KLOG
 
 echo "== A. install.sh --check (antes do arquivo de push)"
@@ -59,7 +72,7 @@ bash infra/lldap-monitor/install.sh --check > /tmp/chk0.log 2>&1; grep -q 'arqui
 bash infra/lldap-monitor/install.sh --apply > /tmp/ap0.log 2>&1 && bad "--apply deveria recusar sem o arquivo de push" || { grep -q 'arquivo de push ausente' /tmp/ap0.log && ok "--apply recusa sem o arquivo de push" || bad "apply sem push: $(tail -2 /tmp/ap0.log)"; }
 
 echo "== B. arquivo de push (root 600) e install.sh --check"
-( umask 077; printf 'url = "https://kuma.home.doublesilva.com/api/push/%s"\n' "$TOKEN" > $PUSH )
+( umask 077; printf 'url = "https://kuma.home/api/push/%s"\n' "$TOKEN" > $PUSH )   # alias só de push (sem SSO)
 [ "$(stat -c '%U:%G %a' $PUSH)" = "root:root 600" ] && ok "push.conf root:root 600" || bad "modo do push.conf"
 bash infra/lldap-monitor/install.sh --check > /tmp/chk1.log 2>&1; grep -q 'LLDAP: up (ok' /tmp/chk1.log && grep -q 'root:root 600' /tmp/chk1.log && ok "--check: dry-run up e push root:root 600" || bad "check1: $(cat /tmp/chk1.log)"
 grep -q "$TOKEN" /tmp/chk1.log && bad "token na saída do --check" || ok "o token não aparece na saída do --check"
@@ -87,7 +100,7 @@ SEEN=0; systemctl start accessgateway-lldap-health.service --no-block; for _ in 
 [ "$SEEN" = 0 ] && ok "token e senha nunca apareceram em argv (varredura de /proc durante a execução)" || bad "segredo visto em argv"
 
 echo "== F. falhas viram status=down (disparo manual do serviço)"
-fire() { local n; n=$(hb_count); systemctl start accessgateway-lldap-health.service 2> /dev/null || true; for _ in $(seq 1 20); do [ "$(hb_count)" -gt "$n" ] && break; sleep 1; done; last_hb; }
+fire() { local n; n=$(hb_count); systemctl reset-failed accessgateway-lldap-health.service; systemctl start accessgateway-lldap-health.service 2> /dev/null || true; for _ in $(seq 1 20); do [ "$(hb_count)" -gt "$n" ] && break; sleep 1; done; last_hb; }
 docker pause accessgateway-lldap > /dev/null; fire | grep -q 'status=down' && ok "LLDAP pausado → down ($(last_hb | grep -o 'msg=[a-z-]*'))" || bad "pausado: $(last_hb)"
 docker unpause accessgateway-lldap > /dev/null; for _ in $(seq 1 60); do [ "$(docker inspect -f "{{.State.Health.Status}}" accessgateway-lldap)" = healthy ] && break; sleep 1; done; fire | grep -q 'status=up' && ok "LLDAP de volta → up" || bad "voltou: $(last_hb)"
 cp -p $R/secrets/authelia/LDAP_PASSWORD /tmp/pw.bak; printf %s 'divergente-0123456789abcdef0123456789abcdef0123456' > $R/secrets/authelia/LDAP_PASSWORD
@@ -95,6 +108,12 @@ fire | grep -q 'conta-de-servico-recusada' && ok "segredo divergente → down (c
 cp -p /tmp/pw.bak $R/secrets/authelia/LDAP_PASSWORD; fire | grep -q 'status=up' && ok "segredo restaurado → up" || bad "restaurado: $(last_hb)"
 pkill -f /tmp/kuma.py || true; sleep 1; systemctl start accessgateway-lldap-health.service 2> /dev/null && bad "serviço deveria falhar com o Kuma fora" || ok "Kuma inacessível → serviço falha (exit 2 visível no systemd)"
 nohup python3 /tmp/kuma.py > /tmp/kuma.out 2>&1 & sleep 2
+# T09.3.9a.8.1: push no host com SSO (302) e token inválido (404 ok:false) são FALHA, nunca "enviado"
+cp -p $PUSH /tmp/push.ok; sed -i 's#https://kuma.home/#https://kuma.home.doublesilva.com/#' $PUSH; N=$(hb_count)
+systemctl reset-failed accessgateway-lldap-health.service; systemctl start accessgateway-lldap-health.service 2> /dev/null && bad "302 aceito como entrega" || { journalctl -u accessgateway-lldap-health -n 8 --no-pager -o cat | grep -q 'HTTP 302' && [ "$(hb_count)" = "$N" ] && ok "push no host com SSO → HTTP 302 = falha do serviço (nada entregue, nunca 'enviado')" || bad "302: $(journalctl -u accessgateway-lldap-health -n 2 --no-pager -o cat)"; }
+cp -p /tmp/push.ok $PUSH; sed -i "s#/api/push/$TOKEN#/api/push/TokenInvalido00#" $PUSH
+systemctl reset-failed accessgateway-lldap-health.service; systemctl start accessgateway-lldap-health.service 2> /dev/null && bad "token inválido aceito" || { journalctl -u accessgateway-lldap-health -n 8 --no-pager -o cat | grep -q 'HTTP 404' && ok "token inválido → 404 do Kuma = falha do serviço" || bad "404: $(journalctl -u accessgateway-lldap-health -n 2 --no-pager -o cat)"; }
+cp -p /tmp/push.ok $PUSH; systemctl reset-failed accessgateway-lldap-health.service; systemctl start accessgateway-lldap-health.service && journalctl -u accessgateway-lldap-health -n 8 --no-pager -o cat | grep -q 'enviado ao Kuma: status=up (HTTP 200, ok:true)' && ok "de volta ao alias kuma.home: entrega confirmada (HTTP 200, ok:true)" || bad "volta ao alias"
 mv $PUSH /tmp/push.bak; N=$(hb_count); systemctl start accessgateway-lldap-health.service 2> /dev/null || true; sleep 2; [ "$(hb_count)" = "$N" ] && ok "sem o arquivo de push o serviço nem executa (ConditionPathExists): o Kuma fica sem heartbeat → alerta" || bad "heartbeat sem push.conf"
 mv /tmp/push.bak $PUSH
 

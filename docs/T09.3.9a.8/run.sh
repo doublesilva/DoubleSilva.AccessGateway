@@ -31,7 +31,7 @@ declare -A WANT=(
   [install.sh]=ee70ed7660681e1bbd47759ee201bdd0f1d1edbb2a2702c4dcf726d515689361
   [accessgateway-lldap-health.service]=38f2b487e3ff6bf2e1f0eb9f7710987cc9a833c7c4fb90bd3b81d92e304e90af
   [accessgateway-lldap-health.timer]=edf9c67411b32a8eb607c036bb9671a9cafcd18c19a9b8389d48f8c65ec1fd96
-  [lldap-health-push]=f5c1b37fc7280663c6acaa309636f7aabef78c02f303876a1c169ff52b0d132a
+  [lldap-health-push]=876c0502aad21ff3f44f2c74179b8359ab180cd0e971e82c4c06dbef4fc2a848   # T09.3.9a.8.1: exige 200 {"ok":true}
 )
 
 MODE=${1:---check}
@@ -60,7 +60,9 @@ done
 echo "== 3. arquivo de push (sem ler o token)"
 if [ -s "$PUSH" ]; then
   [ "$(stat -c '%U:%G %a' "$PUSH")" = "root:root 600" ] && pass "$PUSH root:root 600" || fail "$PUSH com dono/modo $(stat -c '%U:%G %a' "$PUSH") (esperado root:root 600)"
-  grep -qE '^url = "https://[A-Za-z0-9.-]+/api/push/[A-Za-z0-9]+"$' "$PUSH" && pass "formato: url = \"https://<host>/api/push/<token>\" (host: $(sed -n 's#^url = "https://\([^/]*\)/.*#\1#p' "$PUSH"))" || fail "formato inesperado do $PUSH"
+  # T09.3.9a.8.1: só o alias kuma.home entrega o push sem SSO; kuma.home.doublesilva.com responde 302 (Authelia).
+  grep -qE '^url = "https://kuma\.home/api/push/[A-Za-z0-9]+"$' "$PUSH" && pass "formato: url = \"https://kuma.home/api/push/<token>\" (rota de push sem SSO)" \
+    || fail "$PUSH deve ter url = \"https://kuma.home/api/push/<token>\" (host atual: $(sed -n 's#^url = "https://\([^/]*\)/.*#\1#p' "$PUSH"))"
 else
   fail "$PUSH ausente: crie o monitor Push no Kuma e grave a URL (comando no relatório)"
 fi
