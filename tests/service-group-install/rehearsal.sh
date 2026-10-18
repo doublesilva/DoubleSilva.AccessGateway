@@ -118,7 +118,7 @@ mv /tmp/pkg.away /tmp/pkg
 
 echo "== 8. falha pós-instalação reverte sozinha (monitor sem heartbeat)"
 rm -f /tmp/f1.rc
-( MONITOR_WAIT=25 INST --apply > /tmp/f1.log 2>&1; echo $? > /tmp/f1.rc ) &
+( MONITOR_WAIT=25 INST --apply > /tmp/f1.log 2>&1 && echo 0 > /tmp/f1.rc || echo $? > /tmp/f1.rc ) &
 BGPID=$!
 for _ in $(seq 1 60); do [ "$(sha256sum < $T | cut -d' ' -f1)" = "$NEW_SHA" ] && break; sleep 0.2; done
 pkill -f /tmp/kuma.py || true
