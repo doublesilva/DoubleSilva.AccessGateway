@@ -39,6 +39,6 @@ docker cp tests/service-group-install/rehearsal.sh agsys:/tmp/rehearsal.sh
 docker exec agsys sed -i 's/\r$//' /tmp/rehearsal.sh /tmp/old.sh
 
 echo "== ensaio"
-rc=0; timeout 1500 docker exec agsys bash /tmp/rehearsal.sh 2>&1 | tee "$OUT/rehearsal.log" || rc=$?
+timeout 1500 docker exec agsys bash /tmp/rehearsal.sh 2>&1 | tee "$OUT/rehearsal.log" || true
 grep -E '^\[FAIL\]|RESULTADO' "$OUT/rehearsal.log" || true
 [ "${PIPESTATUS[0]}" = 0 ] && ! grep -q '^\[FAIL\]' "$OUT/rehearsal.log"

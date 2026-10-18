@@ -66,7 +66,7 @@ INST --rollback > /tmp/r1b.log 2>&1 && bad "rollback com hash desconhecido aceit
 grep -q '# alterado no servidor' $T && [ ! -e $R/backups/service-group ] && ok "arquivo desconhecido preservado e nenhum backup criado" || bad "recusa alterou algo"
 cp -p /tmp/good.sh $T; touch -d '2026-10-17 18:20:00' $T
 chmod 644 $T; INST --apply > /tmp/r2.log 2>&1 && bad "modo 644 aceito" || { grep -q 'fora de root:root 755' /tmp/r2.log && ok "modo/dono incorretos: RECUSADO" || bad "r2"; }; chmod 755 $T
-M=$(printf '{"query":"mutation{createUser(user:{id:\\"intruso\\",email:\\"i@example.test\\"}){id}}"}' | gq '.data.createUser.id')
+printf '{"query":"mutation{createUser(user:{id:\\"intruso\\",email:\\"i@example.test\\"}){id}}"}' | gq > /dev/null
 printf '{"query":"mutation{addUserToGroup(userId:\\"intruso\\",groupId:%s){ok}}"}' "$(printf '{"query":"{groups{id displayName}}"}' | gq '.data.groups[]|select(.displayName=="service-accounts")|.id')" | gq > /dev/null
 INST --apply > /tmp/r3.log 2>&1 && bad "status != 0 aceito" || { grep -q 'status != 0 antes da instalação' /tmp/r3.log && [ "$(sha256sum < $T)" = "$H0" ] && ok "status do isolamento != 0 (humano no grupo): RECUSADO antes de gravar" || bad "r3: $(tail -4 /tmp/r3.log)"; }
 printf '{"query":"mutation{deleteUser(userId:\\"intruso\\"){ok}}"}' | gq > /dev/null
