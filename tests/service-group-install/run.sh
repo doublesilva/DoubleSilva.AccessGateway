@@ -8,7 +8,7 @@ export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.."
 # shellcheck source=../../scripts/lib/images.sh
 . scripts/lib/images.sh
-OUT=.tmp/t09.4.5; mkdir -p "$OUT"; rm -f "$OUT"/*.log
+OUT=.tmp/t09.4.5; mkdir -p "$OUT"; rm -rf "$OUT"/*.log "$OUT"/pkg1 "$OUT"/pkg2
 OLD_REF=${OLD_REF:-3be5cef^}
 # shellcheck disable=SC2317  # chamada indiretamente pelo trap
 cleanup() { [ -z "${KEEP_LAB:-}" ] || return 0; docker rm -f agsys > /dev/null 2>&1 || true; docker volume rm agsys-docker agsys-containerd > /dev/null 2>&1 || true; }
