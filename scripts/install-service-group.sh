@@ -99,7 +99,7 @@ check)
 apply)
   preflight
   if [ "$state" = new ]; then say "RESULTADO: já instalado; nada a fazer"; exit 0; fi
-  BEFORE=$(snapshot); T0=$(date +%s)
+  BEFORE=$(snapshot)
   install -d -m 700 "$BACKUP_DIR"; [ "${ALLOW_NON_ROOT:-}" = 1 ] || chown root:root "$BACKUP_DIR"
   BK="$BACKUP_DIR/lldap-service-group.sh.$CUR_SHA.bak"
   if [ -e "$BK" ]; then [ "$(sha "$BK")" = "$CUR_SHA" ] || die "backup existente com conteúdo diferente: $BK"; else cp -p "$TARGET" "$BK"; fi
@@ -125,7 +125,7 @@ EOF
   TMP="$(dirname "$TARGET")/.lldap-service-group.sh.new.$$"
   install -m 755 "$NEWFILE" "$TMP"; [ "${ALLOW_NON_ROOT:-}" = 1 ] || chown root:root "$TMP"
   [ "$(sha "$TMP")" = "$NEW_SHA" ] || { rm -f "$TMP"; die "cópia temporária não confere"; }
-  mv -f "$TMP" "$TARGET"
+  mv -f "$TMP" "$TARGET"; T0=$(date +%s)   # só heartbeats POSTERIORES à troca valem como prova
   say "instalado: $(sha "$TARGET") ($(meta "$TARGET"))"
   fail=""
   [ "$(sha "$TARGET")" = "$NEW_SHA" ] || fail="hash instalado não confere"
