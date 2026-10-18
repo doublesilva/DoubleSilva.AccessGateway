@@ -4,6 +4,8 @@
 #   expired   SAN lldap                           (validade em 2020)
 #   wrongname CN e SAN other.invalid              (nome que o cliente não usa)
 #   cnfallback CN lldap, SAN other.invalid        (SAN não confere, CN confere: mede se o cliente recai no CN)
+#   sanonly   SAN lldap, lldap-gql; CN diferente   (SAN confere, CN não: deve ser ACEITO)
+#   ip        SAN IP:$LAB_IP; CN diferente         (só se LAB_IP estiver definido)
 #   valid2    SAN lldap, lldap-gql                (renovação: chave nova, mesma CA)
 #   rogue     SAN lldap, lldap-gql                (nomes certos, mas assinado por OUTRA CA, rogue-ca.pem)
 # Saída em $1 (padrão /certs): ca.pem + <caso>/cert.pem + <caso>/key.pem. Só chaves de laboratório.
@@ -47,7 +49,9 @@ issue cnfallback "DNS:other.invalid" "$now" "$end" lldap
 openssl ecparam -genkey -name prime256v1 -noout -out rogue-ca.key 2> /dev/null
 openssl req -x509 -new -key rogue-ca.key -sha256 -days 2 -subj "/CN=Rogue CA" -out rogue-ca.pem   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2> /dev/null
 issue valid2 "DNS:lldap,DNS:lldap-gql" "$now" "$end"
+issue sanonly "DNS:lldap,DNS:lldap-gql" "$now" "$end" cn-diferente
+[ -z "${LAB_IP:-}" ] || issue ip "IP:$LAB_IP" "$now" "$end" cn-do-ip
 CA=rogue-ca issue rogue "DNS:lldap,DNS:lldap-gql" "$now" "$end"
 cp rogue-ca.pem "$OUT/rogue-ca.pem"
 chmod -R a+rX "$OUT"
-for c in valid expired wrongname cnfallback valid2 rogue; do chmod 644 "$OUT/$c/key.pem"; done
+for c in valid expired wrongname cnfallback valid2 rogue sanonly $([ -z "${LAB_IP:-}" ] || echo ip); do chmod 644 "$OUT/$c/key.pem"; done

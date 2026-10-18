@@ -250,7 +250,7 @@ tls_phase() { # caso instalar-ca descrição
 tls_phase valid 1 "certificado válido: handshake, cadeia, nome, bind e Password Modify por LDAPS; GraphQL por HTTPS; alias fora do SAN recusado; StartTLS não suportado" valid
 tls_phase expired 1 "certificado EXPIRADO recusado (nada gravado)" expired
 tls_phase wrongname 1 "certificado de outro nome recusado (nada gravado)" wrongname
-tls_phase cnfallback 1 "LIMITAÇÃO medida: SAN diferente mas CN igual ao nome usado é ACEITO pela libldap (use certificado cujo CN e SAN sejam o nome do servidor)" cnfallback
+tls_phase cnfallback 1 "SAN diferente com CN igual ao nome usado: RECUSADO (política SAN-only da T09.4.7; era aceito na T09.4.3)" cnfallback
 tls_phase valid 0 "CA NÃO confiável: LDAPS e HTTPS recusados" noca
 start_lldap valid; start_caddy
 

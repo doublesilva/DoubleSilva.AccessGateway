@@ -118,6 +118,7 @@ public sealed class LdapPasswordClient : ILdapPasswordService, IDisposable
         LdapConnection? conn = null;
         try
         {
+            if (_options.UseTls) OpenLdapTlsPolicy.EnsureStrictSan(); // SAN obrigatório (a libldap recairia no CN); falha fechada
             conn = new LdapConnection(new LdapDirectoryIdentifier(_options.Host, _options.Port)) { AuthType = AuthType.Basic, Timeout = _options.Timeout };
             conn.SessionOptions.ProtocolVersion = 3;
             // Sem VerifyServerCertificate: vale a validação padrão do sistema. Nunca aceitamos certificado inválido.
@@ -135,6 +136,11 @@ public sealed class LdapPasswordClient : ILdapPasswordService, IDisposable
             conn?.Dispose();
             // Erro de implantação, não de rede: não pode parecer "serviço indisponível".
             throw new InvalidOperationException("A biblioteca nativa de LDAP (libldap) não está disponível neste ambiente.");
+        }
+        catch (InvalidOperationException)
+        {
+            conn?.Dispose();
+            throw; // política TLS não aplicável neste ambiente: erro de implantação, não "indisponível"
         }
         catch (Exception e)
         {

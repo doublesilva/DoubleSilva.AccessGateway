@@ -44,10 +44,11 @@ docker run --rm -v "$HOST_REPO:/repo:ro" -v "$ID-work:/w" "$SDK" sh -c '
 printf 'FROM docker:cli\nRUN apk add --no-cache bash coreutils > /dev/null\n' | docker build -q -t "$ID-runner" - > /dev/null
 printf 'FROM alpine:latest\nRUN apk add --no-cache tcpdump > /dev/null\n' | docker build -q -t "$ID-tcpdump" - > /dev/null
 printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libldap2 && rm -rf /var/lib/apt/lists/*\n' "$ASPNET" | docker build -q -t "$ID-aspnet-ldap" - > /dev/null
-docker network create --internal "$ID" > /dev/null
+docker network create --internal --subnet 172.29.46.0/24 "$ID" > /dev/null
+LAB_IP=172.29.46.10
 
 log "material TLS de laboratório (CA, CA errada 'rogue', certificados)"
-docker run --rm -v "$ID-certs:/certs" -v "$HOST_REPO/tests/gateway-accounts:/g:ro" "$SDK" sh /g/gen-certs.sh /certs
+docker run --rm -e LAB_IP="$LAB_IP" -v "$ID-certs:/certs" -v "$HOST_REPO/tests/gateway-accounts:/g:ro" "$SDK" sh /g/gen-certs.sh /certs
 
 lab_secrets
 { printf %s "$LLDAP_ADMIN_PW"; } | docker run --rm -i -v "$ID-lldapsec:/s" --entrypoint sh "$SDK" -c '
@@ -61,7 +62,7 @@ live() { # caso-ldaps caso-caddy → copia para os diretórios "vivos" (o que a 
 }
 start_lldap() {
   docker rm -f "$ID-caddy" "$ID-lldap" > /dev/null 2>&1 || true
-  docker run -d --name "$ID-lldap" --network "$ID" --network-alias lldap --network-alias lldap-gql --network-alias lldap-bad \
+  docker run -d --name "$ID-lldap" --network "$ID" --ip "$LAB_IP" --network-alias lldap --network-alias lldap-gql --network-alias lldap-bad \
     --health-cmd "/app/lldap healthcheck" --health-interval 3s --health-retries 20 --health-start-period 3s \
     -v "$ID-data:/data" -v "$ID-lldapsec:/secrets:ro" -v "$ID-live:/live:ro" \
     -e LLDAP_JWT_SECRET_FILE=/secrets/JWT_SECRET -e LLDAP_KEY_SEED_FILE=/secrets/KEY_SEED -e LLDAP_LDAP_USER_PASS_FILE=/secrets/ADMIN_PASSWORD \
@@ -166,10 +167,24 @@ all_refused "$OUT/t7.log" "cliente sem a CA (sem LDAPTLS_CACERT/SSL_CERT_FILE): 
 log "8 — cliente que confia SÓ na CA errada"
 CENV=(-e LDAPTLS_CACERT=/certs/rogue-ca.pem -e SSL_CERT_FILE=/certs/rogue-ca.pem); client "$ID-aspnet-ldap" tls > "$OUT/t8.log" || true; CENV=("${CA_ENV[@]}")
 all_refused "$OUT/t8.log" "confiança apenas na CA errada: certificado da CA do laboratório recusado"
-log "9 — limitação: SAN não confere, CN confere"
+log "9 — SAN não confere, CN confere (a limitação da T09.4.6): agora RECUSADO"
 stack cnfallback valid
 client "$ID-aspnet-ldap" tls > "$OUT/t9.log" || true
-expect "$OUT/t9.log" LDAPS_SETPW OK "LIMITAÇÃO medida: a libldap ACEITA certificado com SAN errado e CN igual ao nome usado (exigir CN = SAN na emissão)"
+expect "$OUT/t9.log" LDAPS_SETPW "Unavailable/NotApplied" "SAN errado + CN igual ao nome usado: RECUSADO (a política SAN-only da biblioteca)"
+expect "$OUT/t9.log" HTTPS_WRITE OK "HTTPS (proxy com certificado bom) segue OK"
+client "$ID-aspnet-ldap" tls -e LDAPTLS_REQSAN=never > "$OUT/t9b.log" || true
+expect "$OUT/t9b.log" LDAPS_SETPW "Unavailable/NotApplied" "mesmo com LDAPTLS_REQSAN=never no ambiente, a biblioteca mantém o SAN obrigatório (não dá para afrouxar por variável)"
+log "9b — SAN correto, CN diferente: ACEITO"
+stack sanonly valid
+client "$ID-aspnet-ldap" tls > "$OUT/t9c.log" || true
+for k in LDAPS_SETPW LDAPS_VERIFY; do expect "$OUT/t9c.log" $k OK "SAN correto + CN diferente: $k = OK"; done
+log "9c — conexão por ENDEREÇO IP (SAN iPAddress)"
+stack ip valid
+client "$ID-aspnet-ldap" tls -e LLDAPS_HOST="$LAB_IP" > "$OUT/t9d.log" || true
+for k in LDAPS_SETPW LDAPS_VERIFY; do expect "$OUT/t9d.log" $k OK "certificado com SAN IP e conexão por IP: $k = OK"; done
+stack valid valid
+client "$ID-aspnet-ldap" tls -e LLDAPS_HOST="$LAB_IP" > "$OUT/t9e.log" || true
+expect "$OUT/t9e.log" LDAPS_SETPW "Unavailable/NotApplied" "conexão por IP com certificado que só tem SAN DNS: RECUSADO"
 
 # ---------------------------------------------------------------------------------------------------------------- 10
 log "10 — renovação do certificado (chave nova, mesma CA), sem mexer no cliente"

@@ -13,8 +13,8 @@ public class TlsTests
 
     private static bool TrustedCase => Lab.TlsCase is "valid";
 
-    /// <summary>"cnfallback": SAN não confere mas o CN confere. A libldap (GnuTLS) ACEITA — limitação medida, documentada em T09.4.3.</summary>
-    private static bool Accepts => Lab.TlsCase is "valid" or "cnfallback";
+    /// <summary>"cnfallback" (SAN não confere, CN confere) era ACEITO pela libldap na T09.4.3; desde a T09.4.7 a biblioteca exige o SAN e RECUSA.</summary>
+    private static bool Accepts => Lab.TlsCase is "valid";
 
     private static async Task<string> NewTargetAsync()
     {
