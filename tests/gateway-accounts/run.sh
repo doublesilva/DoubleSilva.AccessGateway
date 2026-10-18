@@ -227,13 +227,12 @@ if grep -q '^\[FAIL\]' "$OUT/g-isolation.log" "$OUT/g-control.log"; then bad "is
 docker logs "$ID-authelia" 2>&1 | grep -iE 'level=(error|fatal)' | grep -v 'Unsuccessful 1FA' | grep -iE 'bind|startup|connect' | grep -q . && bad "erro de bind do Authelia (authelia deve seguir operando)" || ok "Authelia sobe e opera com a conta authelia intacta (sem erro de bind no log)"
 
 # ------------------------------------------------------------------------------------------------------------ H. monitor / pré-flight
-log "H — lldap-service-group.sh status (contrato do monitor e do pré-flight do to-ldap) com as novas contas"
+log "H — lldap-service-group.sh status (contrato do monitor e do pré-flight) com as novas contas: lista PADRÃO atualizada na T09.4.4"
 svc() { run_script lldap-service-group.sh status | tee -a "$OUT/h-status.log"; return "${PIPESTATUS[0]}"; }
-svc > "$OUT/h1.log" 2>&1 && bad "status PADRÃO aprovou com gateway-pw existente" || { grep -q "\[INESPERADO\] 'gateway-pw'" "$OUT/h1.log" && ok "status com a lista PADRÃO: BLOQUEIO (saída 1) — gateway-pw em service-accounts é tratada como membro inesperado (o monitor ficaria DOWN)" || bad "h1: $(cat "$OUT/h1.log")"; }
+svc > "$OUT/h1.log" 2>&1 && ok "status com a lista PADRÃO e gateway-api + gateway-pw associadas: saída 0" || bad "h1: $(cat "$OUT/h1.log")"
 grep -q "\[OK\] 'gateway-api'" "$OUT/h1.log" && ok "gateway-api (já prevista na lista padrão) é reconhecida" || bad "gateway-api não reconhecida"
-OPTIONAL_SERVICE_ACCOUNTS="gateway-api gateway-pw admin" svc > "$OUT/h2.log" 2>&1 && ok "status com a lista PROPOSTA (gateway-api gateway-pw admin): saída 0" || bad "h2: $(cat "$OUT/h2.log")"
 gq "mutation{removeUserFromGroup(userId:\\\"gateway-pw\\\",groupId:$(gq '{groups{id displayName}}' '.data.groups[]|select(.displayName=="service-accounts")|.id')){ok}}" > /dev/null
-OPTIONAL_SERVICE_ACCOUNTS="gateway-api gateway-pw admin" svc > "$OUT/h3.log" 2>&1 && bad "h3" || { grep -q "\[FALTA\] a conta técnica 'gateway-pw'" "$OUT/h3.log" && ok "com a lista proposta, gateway-pw fora do grupo vira BLOQUEIO (a deriva é detectada)" || bad "h3 msg"; }
+svc > "$OUT/h3.log" 2>&1 && bad "h3" || { grep -q "\[FALTA\] a conta técnica 'gateway-pw'" "$OUT/h3.log" && ok "com a lista padrão, gateway-pw fora do grupo vira BLOQUEIO (a deriva é detectada)" || bad "h3 msg"; }
 ga apply > /dev/null 2>&1
 # monitor com apenas gateway-api existente: remove gateway-pw e roda o status padrão
 gq 'mutation{deleteUser(userId:\"gateway-pw\"){ok}}' > /dev/null

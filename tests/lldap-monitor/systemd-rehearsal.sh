@@ -154,6 +154,10 @@ printf '{"query":"mutation{createUser(user:{id:\\"gateway-api\\",email:\\"gatewa
 r=$(status_of); [[ "$r" == "status=down&msg=service-accounts-incompleto" ]] && ok "conta técnica opcional existente (gateway-api) fora do grupo → DOWN" || bad "gateway-api: $r"
 gadd gateway-api service-accounts
 r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && ok "gateway-api no grupo: UP" || bad "gateway-api no grupo: $r"
+printf '{"query":"mutation{createUser(user:{id:\\"gateway-pw\\",email:\\"gateway-pw@example.test\\"}){id}}"}' | gq > /dev/null; expire
+r=$(status_of); [[ "$r" == "status=down&msg=service-accounts-incompleto" ]] && ok "conta técnica opcional existente (gateway-pw, T09.4.4) fora do grupo → DOWN" || bad "gateway-pw: $r"
+gadd gateway-pw service-accounts
+r=$(status_of); [[ "$r" == "status=up&msg=ok" ]] && ok "gateway-api e gateway-pw no grupo: UP (a lista padrão reconhece as duas)" || bad "gateway-pw no grupo: $r"
 expire; docker pause accessgateway-lldap > /dev/null; r=$(status_of); docker unpause accessgateway-lldap > /dev/null
 [[ "$r" == status=down\&msg=* && "$r" != *service-accounts-incompleto ]] && ok "LLDAP indisponível: DOWN com o motivo atual ($r), não interpretado como isolamento correto" || bad "LLDAP pausado: $r"
 for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' accessgateway-lldap)" = healthy ] && break; sleep 1; done

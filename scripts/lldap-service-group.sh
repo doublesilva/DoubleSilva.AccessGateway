@@ -15,14 +15,14 @@
 # Cada linha de diagnóstico começa com [OK], [FALTA], [INESPERADO] ou [--] (opcional que não existe: ignorada).
 #
 # Contas OBRIGATÓRIAS: SERVICE_ACCOUNTS (padrão "authelia"). OPCIONAIS (só valem se existirem no LLDAP):
-# OPTIONAL_SERVICE_ACCOUNTS (padrão "gateway-api admin": a conta do AccessGateway API e o `admin` nativo do LLDAP, que
+# OPTIONAL_SERVICE_ACCOUNTS (padrão "gateway-api gateway-pw admin": as contas do AccessGateway (API GraphQL e senhas, T09.4.3) e o `admin` nativo do LLDAP, que
 # também conseguiria logar no portal e obter token em clients sem restrição de grupo).
 # Senha do admin só dentro do container (nada em argv/log do host). Não altera Authelia, Caddy, Compose nem o backend.
 # Variáveis: GREEN_LLDAP, SERVICE_ACCOUNTS, OPTIONAL_SERVICE_ACCOUNTS, ALLOW_NON_ROOT=1 (testes).
 set -Eeuo pipefail
 GREEN_LLDAP="${GREEN_LLDAP:-accessgateway-lldap}"
 SERVICE_ACCOUNTS="${SERVICE_ACCOUNTS:-authelia}"
-OPTIONAL_SERVICE_ACCOUNTS="${OPTIONAL_SERVICE_ACCOUNTS-gateway-api admin}"
+OPTIONAL_SERVICE_ACCOUNTS="${OPTIONAL_SERVICE_ACCOUNTS-gateway-api gateway-pw admin}"
 GROUP=service-accounts
 # qualquer erro inesperado (docker, curl, jq, GraphQL) vira BLOQUEIO (1), nunca "aprovado"
 # shellcheck disable=SC2154  # rc é atribuída dentro da própria string do trap
