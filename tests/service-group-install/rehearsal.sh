@@ -117,10 +117,12 @@ bash $R/backups/service-group/restore-$OLD_SHA.sh > /tmp/rs.log 2>&1 && [ "$(sha
 mv /tmp/pkg.away /tmp/pkg
 
 echo "== 8. falha pós-instalação reverte sozinha (monitor sem heartbeat)"
+rm -f /tmp/f1.rc
 ( MONITOR_WAIT=25 INST --apply > /tmp/f1.log 2>&1; echo $? > /tmp/f1.rc ) &
+BGPID=$!
 for _ in $(seq 1 60); do [ "$(sha256sum < $T | cut -d' ' -f1)" = "$NEW_SHA" ] && break; sleep 0.2; done
 pkill -f /tmp/kuma.py || true
-wait
+wait "$BGPID" || true
 [ "$(cat /tmp/f1.rc)" = 1 ] && grep -q 'revertendo automaticamente' /tmp/f1.log && [ "$(sha256sum < $T | cut -d' ' -f1)" = "$OLD_SHA" ] && ok "sem heartbeat após a instalação: REVERTIDO sozinho (saída 1, hash anterior de volta)" || bad "auto-reversão: rc=$(cat /tmp/f1.rc) $(tail -4 /tmp/f1.log)"
 [ "$(stat -c '%U:%G %a %Y' $T)" = "$ORIG_META" ] && ok "a reversão automática também preserva dono, modo e data" || bad "meta após auto-reversão"
 nohup python3 /tmp/kuma.py > /tmp/kuma.out 2>&1 &
