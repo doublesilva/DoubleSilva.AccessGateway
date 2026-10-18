@@ -1,0 +1,9 @@
+# Extensões do certificado de servidor do LLDAP (LDAPS 6360 e proxy HTTPS 8443) — modelo para a emissão futura pela CA (T09.4.8).
+# SAN OBRIGATÓRIO com TODOS os nomes usados pelos clientes; o CN deve ser o nome principal (lldap). Validade curta (<= 398 dias, recomendado 90).
+#   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout key.pem -subj "/CN=lldap" -out server.csr
+#   openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 90 -sha256 -extfile server-cert.ext -out cert.pem
+# A CHAVE DA CA NUNCA vai ao servidor; só ca.pem (público).
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:lldap,DNS:lldap-gql

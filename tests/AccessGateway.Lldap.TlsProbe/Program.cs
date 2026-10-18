@@ -43,7 +43,7 @@ using (var http = LldapHttp.Create())
 using (var dir = new LldapDirectory(http, Gql()))
 using (var ldaps = new LdapPasswordClient(new LdapPasswordOptions
 {
-    Host = ldapsHost, Port = ldapsPort, BaseDn = "dc=example,dc=test", UserName = "gateway-pw", Password = pw, UseTls = true, Timeout = TimeSpan.FromSeconds(8),
+    Host = ldapsHost, Port = ldapsPort, BaseDn = Environment.GetEnvironmentVariable("LLDAP_BASE_DN") ?? "dc=example,dc=test", UserName = "gateway-pw", Password = pw, UseTls = true, Timeout = TimeSpan.FromSeconds(8),
 }))
 {
     Console.WriteLine($"HTTPS_LIST={await Try(() => dir.ListUsersAsync())}");

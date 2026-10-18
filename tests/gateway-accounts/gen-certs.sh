@@ -30,7 +30,7 @@ unique_subject = no
 commonName = supplied
 EOF
 openssl ecparam -genkey -name prime256v1 -noout -out ca.key 2> /dev/null
-openssl req -x509 -new -key ca.key -sha256 -days 2 -subj "/CN=AccessGateway Lab CA" -out ca.pem \
+openssl req -x509 -new -key ca.key -sha256 -days $((${CERT_DAYS:-1} + 1)) -subj "/CN=AccessGateway Lab CA" -out ca.pem \
   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2> /dev/null
 mkdir -p "$OUT"; cp ca.pem "$OUT/ca.pem"
 issue() { # caso SAN início fim [CN]
@@ -41,13 +41,13 @@ issue() { # caso SAN início fim [CN]
   cp "$1.crt" "$OUT/$1/cert.pem"; cp "$1.key" "$OUT/$1/key.pem"
 }
 now=$(date -u +%Y%m%d%H%M%SZ)
-end=$(date -u -d "+1 day" +%Y%m%d%H%M%SZ)
+end=$(date -u -d "+${CERT_DAYS:-1} day" +%Y%m%d%H%M%SZ)
 issue valid "DNS:lldap,DNS:lldap-gql" "$now" "$end"
 issue expired "DNS:lldap" 20200101000000Z 20200102000000Z
 issue wrongname "DNS:other.invalid" "$now" "$end" other.invalid
 issue cnfallback "DNS:other.invalid" "$now" "$end" lldap
 openssl ecparam -genkey -name prime256v1 -noout -out rogue-ca.key 2> /dev/null
-openssl req -x509 -new -key rogue-ca.key -sha256 -days 2 -subj "/CN=Rogue CA" -out rogue-ca.pem   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2> /dev/null
+openssl req -x509 -new -key rogue-ca.key -sha256 -days $((${CERT_DAYS:-1} + 1)) -subj "/CN=Rogue CA" -out rogue-ca.pem   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2> /dev/null
 issue valid2 "DNS:lldap,DNS:lldap-gql" "$now" "$end"
 issue sanonly "DNS:lldap,DNS:lldap-gql" "$now" "$end" cn-diferente
 [ -z "${LAB_IP:-}" ] || issue ip "IP:$LAB_IP" "$now" "$end" cn-do-ip
