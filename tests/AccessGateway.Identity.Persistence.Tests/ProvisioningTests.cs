@@ -445,7 +445,7 @@ public class ProvisioningTests
         await using (var r = await cmd.ExecuteReaderAsync())
             while (await r.ReadAsync()) columns.Add(r.GetString(0));
         Assert.Equal(
-            ["attempts", "created_at", "kind", "last_error_code", "lease_expires_at", "lease_token", "next_attempt_at", "operation_id", "person_id", "sequence", "state", "updated_at", "version"],
+            ["attempts", "created_at", "identity_version", "kind", "last_error_code", "lease_expires_at", "lease_token", "next_attempt_at", "operation_id", "person_id", "sequence", "state", "updated_at", "version"],
             columns);
 
         // o erro é um código curto: texto livre (que poderia carregar CPF, senha ou token) é recusado na API e no banco
@@ -495,7 +495,7 @@ public class ProvisioningTests
         // a operação não carrega dados pessoais nem segredos
         Assert.DoesNotContain(typeof(ProvisioningOperation).GetProperties(),
             p => new[] { "cpf", "password", "senha", "email", "name", "phone", "payload", "secret", "token" }.Any(f => p.Name.Contains(f, StringComparison.OrdinalIgnoreCase)));
-        Assert.Equal("ProvisioningLease(" + Guid.Empty + ")", new ProvisioningLease(new ProvisioningOperation(Guid.Empty, Guid.Empty, ProvisioningKind.CreateUser, ProvisioningState.Pending, 1, 0, default, default, default, null, null, 1), Guid.NewGuid()).ToString());
+        Assert.Equal("ProvisioningLease(" + Guid.Empty + ")", new ProvisioningLease(new ProvisioningOperation(Guid.Empty, Guid.Empty, ProvisioningKind.CreateUser, ProvisioningState.Pending, 1, 0, default, default, default, null, null, 1, 1), Guid.NewGuid()).ToString());
     }
 
     private static async Task<List<string>> Names(TestDatabase db, string sql)

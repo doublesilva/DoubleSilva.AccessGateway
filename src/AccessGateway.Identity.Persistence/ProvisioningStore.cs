@@ -65,7 +65,8 @@ public sealed record ProvisioningOperation(
     DateTimeOffset NextAttemptAt,
     DateTimeOffset? LeaseExpiresAt,
     string? LastErrorCode,
-    long Version);
+    long Version,
+    long IdentityVersion);
 
 /// <summary>Posse temporária e exclusiva de uma operação. O token é o que autoriza concluí-la.</summary>
 public sealed record ProvisioningLease(ProvisioningOperation Operation, Guid Token)
@@ -105,7 +106,7 @@ public sealed class ProvisioningResult<T>
 /// </summary>
 public sealed partial class ProvisioningStore(NpgsqlDataSource dataSource)
 {
-    private const string Columns = "operation_id, person_id, kind, state, sequence, attempts, created_at, updated_at, next_attempt_at, lease_expires_at, last_error_code, version";
+    private const string Columns = "operation_id, person_id, kind, state, sequence, attempts, created_at, updated_at, next_attempt_at, lease_expires_at, last_error_code, version, identity_version";
 
     [GeneratedRegex("^[A-Za-z][A-Za-z0-9_.-]{0,63}$")]
     private static partial Regex ErrorCodePattern();
@@ -133,19 +134,22 @@ public sealed partial class ProvisioningStore(NpgsqlDataSource dataSource)
         ArgumentNullException.ThrowIfNull(transaction);
         var connection = transaction.Connection ?? throw new ArgumentException("Transação sem conexão.", nameof(transaction));
 
-        await using (var lockCmd = new NpgsqlCommand("SELECT 1 FROM identity.identities WHERE id = @p FOR NO KEY UPDATE", connection, transaction))
+        long identityVersion;
+        await using (var lockCmd = new NpgsqlCommand("SELECT version FROM identity.identities WHERE id = @p FOR NO KEY UPDATE", connection, transaction))
         {
             lockCmd.Parameters.AddWithValue("p", personId);
-            if (await lockCmd.ExecuteScalarAsync(cancellationToken) is null) return ProvisioningResult<EnqueueOutcome>.Fail(ProvisioningError.UnknownPerson);
+            if (await lockCmd.ExecuteScalarAsync(cancellationToken) is not long v) return ProvisioningResult<EnqueueOutcome>.Fail(ProvisioningError.UnknownPerson);
+            identityVersion = v; // dentro da transação: já é a versão resultante da mudança feita nela
         }
 
         await using (var insert = new NpgsqlCommand(
-                         $"INSERT INTO identity.provisioning_operations (operation_id, person_id, kind, state) VALUES (@o, @p, @k, 'Pending') ON CONFLICT (operation_id) DO NOTHING RETURNING {Columns}",
+                         $"INSERT INTO identity.provisioning_operations (operation_id, person_id, kind, state, identity_version) VALUES (@o, @p, @k, 'Pending', @iv) ON CONFLICT (operation_id) DO NOTHING RETURNING {Columns}",
                          connection, transaction))
         {
             insert.Parameters.AddWithValue("o", operationId);
             insert.Parameters.AddWithValue("p", personId);
             insert.Parameters.AddWithValue("k", kind.ToString());
+            insert.Parameters.AddWithValue("iv", identityVersion);
             await using var reader = await insert.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken)) return ProvisioningResult<EnqueueOutcome>.Ok(new EnqueueOutcome(Read(reader), true));
         }
@@ -316,5 +320,9 @@ public sealed partial class ProvisioningStore(NpgsqlDataSource dataSource)
         r.GetFieldValue<DateTimeOffset>(8),
         r.IsDBNull(9) ? null : r.GetFieldValue<DateTimeOffset>(9),
         r.IsDBNull(10) ? null : r.GetString(10),
-        r.GetInt64(11));
+        r.GetInt64(11),
+        r.GetInt64(12));
 }
+
+/// <summary>Intenção de provisionamento a registrar junto com a mudança de identidade (mesma transação). O identificador deve ser estável por intenção.</summary>
+public sealed record ProvisioningIntent(Guid OperationId, ProvisioningKind Kind);

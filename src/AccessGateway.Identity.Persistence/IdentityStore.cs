@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace AccessGateway.Identity.Persistence;
@@ -62,6 +63,9 @@ public enum StoreError
 
     /// <summary>A versão esperada não é mais a do banco: alguém alterou antes. Recarregue e reaplique.</summary>
     ConcurrencyConflict,
+
+    /// <summary>A intenção de provisionamento não pôde ser registrada (identificador já usado por outra pessoa/tipo). Nada foi gravado.</summary>
+    ProvisioningConflict,
 
     /// <summary>Transição de status não permitida pelo domínio.</summary>
     InvalidTransition,
@@ -128,7 +132,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
     private IdentityDbContext NewContext() => IdentityDatabase.CreateContext(dataSource);
 
     /// <summary>Cria a identidade (e a reserva permanente do username) numa única transação. O status inicial é o do domínio (Pendente).</summary>
-    public async Task<StoreResult<StoredIdentity>> AddAsync(HumanIdentity identity, ProtectedCpf cpf, CancellationToken cancellationToken = default)
+    public async Task<StoreResult<StoredIdentity>> AddAsync(HumanIdentity identity, ProtectedCpf cpf, CancellationToken cancellationToken = default, ProvisioningIntent? intent = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(cpf);
@@ -147,9 +151,35 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
             CpfHmac = cpf.Hmac.ToArray(),
         };
         db.Identities.Add(record);
+        return await SaveWithIntentAsync(db, record, intent, cancellationToken);
+    }
+
+    /// <summary>
+    /// Grava a mudança e, se houver, a intenção de provisionamento NA MESMA transação PostgreSQL: ou as duas são confirmadas, ou nenhuma.
+    /// Qualquer falha (inclusive exceção ao registrar a intenção) desfaz a mudança de identidade.
+    /// </summary>
+    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct)
+    {
+        var changed = db.ChangeTracker.HasChanges(); // edição sem diferença não gera UPDATE (nem nova versão): então também não gera intenção
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         try
         {
-            await db.SaveChangesAsync(cancellationToken);
+            await db.SaveChangesAsync(ct);
+            if (intent is not null && changed)
+            {
+                var queued = await ProvisioningStore.EnqueueAsync((NpgsqlTransaction)tx.GetDbTransaction(), intent.OperationId, record.Id, intent.Kind, ct);
+                if (!queued.Succeeded)
+                {
+                    await tx.RollbackAsync(ct);
+                    return StoreResult<StoredIdentity>.Fail(StoreError.ProvisioningConflict);
+                }
+            }
+
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return StoreResult<StoredIdentity>.Fail(StoreError.ConcurrencyConflict);
         }
         catch (DbUpdateException e) when (Classify(e) is { } failure)
         {
@@ -208,7 +238,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
     }
 
     /// <summary>Atualiza o perfil se (e só se) a versão ainda for <paramref name="expectedVersion"/>.</summary>
-    public async Task<StoreResult<StoredIdentity>> UpdateProfileAsync(Guid personId, long expectedVersion, ProfileChanges changes, CancellationToken cancellationToken = default)
+    public async Task<StoreResult<StoredIdentity>> UpdateProfileAsync(Guid personId, long expectedVersion, ProfileChanges changes, CancellationToken cancellationToken = default, ProvisioningIntent? intent = null)
     {
         ArgumentNullException.ThrowIfNull(changes);
         await using var db = NewContext();
@@ -224,11 +254,11 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
             record.CpfHmac = changes.Cpf.Hmac.ToArray();
         }
 
-        return await SaveAsync(db, record, expectedVersion, cancellationToken);
+        return await SaveAsync(db, record, expectedVersion, intent, cancellationToken);
     }
 
     /// <summary>Muda o status (regras de <see cref="HumanIdentity.IsAllowed"/>) se a versão ainda for a esperada. Desativar NÃO libera nada.</summary>
-    public async Task<StoreResult<StoredIdentity>> SetStatusAsync(Guid personId, long expectedVersion, IdentityStatus to, CancellationToken cancellationToken = default)
+    public async Task<StoreResult<StoredIdentity>> SetStatusAsync(Guid personId, long expectedVersion, IdentityStatus to, CancellationToken cancellationToken = default, ProvisioningIntent? intent = null)
     {
         if (!Enum.IsDefined(to)) throw new ArgumentOutOfRangeException(nameof(to));
         await using var db = NewContext();
@@ -236,26 +266,13 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
         if (record is null) return StoreResult<StoredIdentity>.Fail(StoreError.NotFound);
         if (!HumanIdentity.IsAllowed(record.Status, to)) return StoreResult<StoredIdentity>.Fail(StoreError.InvalidTransition);
         record.Status = to;
-        return await SaveAsync(db, record, expectedVersion, cancellationToken);
+        return await SaveAsync(db, record, expectedVersion, intent, cancellationToken);
     }
 
-    private static async Task<StoreResult<StoredIdentity>> SaveAsync(IdentityDbContext db, IdentityRecord record, long expectedVersion, CancellationToken ct)
+    private static async Task<StoreResult<StoredIdentity>> SaveAsync(IdentityDbContext db, IdentityRecord record, long expectedVersion, ProvisioningIntent? intent, CancellationToken ct)
     {
         db.Entry(record).Property(x => x.Version).OriginalValue = expectedVersion; // UPDATE ... WHERE id = @id AND version = @esperada
-        try
-        {
-            await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return StoreResult<StoredIdentity>.Fail(StoreError.ConcurrencyConflict);
-        }
-        catch (DbUpdateException e) when (Classify(e) is { } failure)
-        {
-            return failure.ToResult<StoredIdentity>();
-        }
-
-        return StoreResult<StoredIdentity>.Ok(ToStored(record));
+        return await SaveWithIntentAsync(db, record, intent, ct);
     }
 
     private readonly record struct Failure(StoreError Error, IdentityField[] Fields)

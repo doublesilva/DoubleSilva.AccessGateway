@@ -151,6 +151,10 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .HasColumnName("created_at")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<long>("IdentityVersion")
+                        .HasColumnType("bigint")
+                        .HasColumnName("identity_version");
+
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -224,6 +228,8 @@ namespace AccessGateway.Identity.Persistence.Migrations
                             t.HasCheckConstraint("ck_prov_ops_attempts", "attempts >= 0");
 
                             t.HasCheckConstraint("ck_prov_ops_error_code", "last_error_code IS NULL OR last_error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
+
+                            t.HasCheckConstraint("ck_prov_ops_identity_version", "identity_version >= 1");
 
                             t.HasCheckConstraint("ck_prov_ops_kind", "kind IN ('CreateUser', 'UpdateUser', 'SetAccessState')");
 

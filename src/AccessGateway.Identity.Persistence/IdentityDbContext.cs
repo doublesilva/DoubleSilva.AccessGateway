@@ -70,6 +70,9 @@ internal sealed class ProvisioningOperationRecord
 
     public string? LastErrorCode { get; set; }
 
+    /// <summary>Versão da identidade logo após a mudança que originou a intenção (a versão que o worker deve considerar "esta").</summary>
+    public long IdentityVersion { get; set; }
+
     public long Version { get; set; }
 }
 
@@ -95,6 +98,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
                 t.HasCheckConstraint("ck_prov_ops_state", "state IN ('Pending', 'Processing', 'Succeeded', 'Failed', 'ReconciliationRequired')");
                 t.HasCheckConstraint("ck_prov_ops_attempts", "attempts >= 0");
                 t.HasCheckConstraint("ck_prov_ops_version", "version >= 1");
+                t.HasCheckConstraint("ck_prov_ops_identity_version", "identity_version >= 1");
                 // Concessão (lease) só existe enquanto Processing; o erro é um CÓDIGO curto, nunca texto livre (sem espaço para dado pessoal ou segredo).
                 t.HasCheckConstraint("ck_prov_ops_lease", "(state = 'Processing') = (lease_token IS NOT NULL) AND (lease_token IS NULL) = (lease_expires_at IS NULL)");
                 t.HasCheckConstraint("ck_prov_ops_error_code", "last_error_code IS NULL OR last_error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
@@ -112,6 +116,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.Property(x => x.LeaseToken).HasColumnName("lease_token");
             e.Property(x => x.LeaseExpiresAt).HasColumnName("lease_expires_at");
             e.Property(x => x.LastErrorCode).HasColumnName("last_error_code").HasMaxLength(64);
+            e.Property(x => x.IdentityVersion).HasColumnName("identity_version");
             e.Property(x => x.Version).HasColumnName("version").HasDefaultValue(1L).ValueGeneratedOnAddOrUpdate().IsConcurrencyToken();
             e.HasIndex(x => x.Sequence).IsUnique().HasDatabaseName("ux_prov_ops_sequence");
             e.HasIndex(x => new { x.PersonId, x.Sequence }).HasDatabaseName("ix_prov_ops_person_sequence");

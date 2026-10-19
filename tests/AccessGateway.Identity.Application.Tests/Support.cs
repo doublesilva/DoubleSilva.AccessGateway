@@ -30,6 +30,8 @@ public sealed class Lab : IAsyncDisposable
 
     public NpgsqlDataSource DataSource { get; }
 
+    public string ConnectionString { get; private set; } = "";
+
     public IdentityStore Store { get; }
 
     public CpfProtector Protector { get; }
@@ -58,7 +60,7 @@ public sealed class Lab : IAsyncDisposable
 
         var ds = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(admin) { Database = name, Pooling = true, MaxPoolSize = 64 }.ConnectionString);
         await IdentityDatabase.MigrateAsync(ds);
-        return new Lab(admin, name, ds);
+        return new Lab(admin, name, ds) { ConnectionString = new NpgsqlConnectionStringBuilder(admin) { Database = name, Pooling = true }.ConnectionString };
     }
 
     /// <summary>Mesmo serviço sobre o mesmo banco, com outro protetor/gerador.</summary>

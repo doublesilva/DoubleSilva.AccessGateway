@@ -77,7 +77,7 @@ public sealed class IdentityService : IIdentityService
 
         try
         {
-            var added = await _store.AddAsync(identity, cpf, cancellationToken);
+            var added = await _store.AddAsync(identity, cpf, cancellationToken, ProvisioningIds.Intent(ProvisioningKind.CreateUser, personId, 1));
             return Map(added);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -163,7 +163,8 @@ public sealed class IdentityService : IIdentityService
                 if (advisory.Count > 0) return IdentityResult<IdentityView>.Conflicted(advisory);
             }
 
-            var result = await _store.UpdateProfileAsync(command.PersonId, command.ExpectedVersion, new ProfileChanges(name, email, phoneChange, protectedCpf), cancellationToken);
+            var result = await _store.UpdateProfileAsync(command.PersonId, command.ExpectedVersion, new ProfileChanges(name, email, phoneChange, protectedCpf), cancellationToken,
+                ProvisioningIds.Intent(ProvisioningKind.UpdateUser, command.PersonId, command.ExpectedVersion + 1));
             return Map(result);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -182,7 +183,7 @@ public sealed class IdentityService : IIdentityService
     {
         try
         {
-            return Map(await _store.SetStatusAsync(personId, expectedVersion, to, ct));
+            return Map(await _store.SetStatusAsync(personId, expectedVersion, to, ct, ProvisioningIds.Intent(ProvisioningKind.SetAccessState, personId, expectedVersion + 1)));
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -241,6 +242,7 @@ public sealed class IdentityService : IIdentityService
             StoreError.DuplicateId => IdentityResult<IdentityView>.Conflicted([IdentityField.Username]),
             StoreError.ConcurrencyConflict => IdentityResult<IdentityView>.Failed(ApplicationError.VersionConflict),
             StoreError.InvalidTransition => IdentityResult<IdentityView>.Failed(ApplicationError.InvalidTransition),
+            StoreError.ProvisioningConflict => IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.NotApplied), // transação desfeita inteira
             _ => IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.Unknown),
         };
 
