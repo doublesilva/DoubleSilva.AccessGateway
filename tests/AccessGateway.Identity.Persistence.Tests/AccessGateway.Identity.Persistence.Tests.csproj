@@ -20,6 +20,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AccessGateway.Identity.Persistence\AccessGateway.Identity.Persistence.csproj" />
+    <!-- T09.5.3: só nos TESTES, para provar que o resultado criptográfico cabe nas colunas existentes; a persistência não depende da proteção. -->
+    <ProjectReference Include="..\..\src\AccessGateway.Identity.Protection\AccessGateway.Identity.Protection.csproj" />
   </ItemGroup>
 
 </Project>

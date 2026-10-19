@@ -32,7 +32,7 @@ od -An -tx1 -N24 /dev/urandom | tr -d ' \n' | docker run --rm -i -v "$ID-sec:/s"
 
 echo "== 1. build e conferência do modelo"
 docker run --rm -v "$HOST_REPO:/repo:ro" -v "$ID-work:/w" "$SDK" sh -c '
-  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence tests/AccessGateway.Identity.Persistence.Tests | tar xf - -C /w &&
+  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection tests/AccessGateway.Identity.Persistence.Tests | tar xf - -C /w &&
   cd /w && dotnet tool restore > /dev/null &&
   dotnet build tests/AccessGateway.Identity.Persistence.Tests -c Release --nologo -v q -warnaserror &&
   dotnet ef migrations has-pending-model-changes --project src/AccessGateway.Identity.Persistence --no-build --configuration Release &&
