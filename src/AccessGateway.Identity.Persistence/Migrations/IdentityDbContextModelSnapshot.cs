@@ -133,6 +133,108 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.ProvisioningOperationRecord", b =>
+                {
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("operation_id");
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("attempts");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("LastErrorCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("last_error_code");
+
+                    b.Property<DateTimeOffset?>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lease_expires_at");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uuid")
+                        .HasColumnName("lease_token");
+
+                    b.Property<DateTimeOffset>("NextAttemptAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("PersonId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("person_id");
+
+                    b.Property<long>("Sequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("sequence");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Sequence"));
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("state");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("version");
+
+                    b.HasKey("OperationId")
+                        .HasName("pk_provisioning_operations");
+
+                    b.HasIndex("Sequence")
+                        .IsUnique()
+                        .HasDatabaseName("ux_prov_ops_sequence");
+
+                    b.HasIndex("PersonId", "Sequence")
+                        .HasDatabaseName("ix_prov_ops_person_sequence");
+
+                    b.HasIndex("State", "NextAttemptAt")
+                        .HasDatabaseName("ix_prov_ops_state_next");
+
+                    b.ToTable("provisioning_operations", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_prov_ops_attempts", "attempts >= 0");
+
+                            t.HasCheckConstraint("ck_prov_ops_error_code", "last_error_code IS NULL OR last_error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
+
+                            t.HasCheckConstraint("ck_prov_ops_kind", "kind IN ('CreateUser', 'UpdateUser', 'SetAccessState')");
+
+                            t.HasCheckConstraint("ck_prov_ops_lease", "(state = 'Processing') = (lease_token IS NOT NULL) AND (lease_token IS NULL) = (lease_expires_at IS NULL)");
+
+                            t.HasCheckConstraint("ck_prov_ops_state", "state IN ('Pending', 'Processing', 'Succeeded', 'Failed', 'ReconciliationRequired')");
+
+                            t.HasCheckConstraint("ck_prov_ops_version", "version >= 1");
+                        });
+                });
+
             modelBuilder.Entity("AccessGateway.Identity.Persistence.UsernameReservation", b =>
                 {
                     b.Property<string>("Username")
@@ -175,6 +277,16 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_identities_username_reservation");
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.ProvisioningOperationRecord", b =>
+                {
+                    b.HasOne("AccessGateway.Identity.Persistence.IdentityRecord", null)
+                        .WithMany()
+                        .HasForeignKey("PersonId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_prov_ops_identity");
                 });
 #pragma warning restore 612, 618
         }

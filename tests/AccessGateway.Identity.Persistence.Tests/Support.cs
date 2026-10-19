@@ -35,6 +35,9 @@ public sealed class TestDatabase : IAsyncDisposable
 
     public NpgsqlDataSource DataSource { get; }
 
+    /// <summary>Cadeia do banco de teste (com a senha de laboratório) para simular a reabertura do processo.</summary>
+    public string ConnectionString { get; private set; } = "";
+
     public IdentityStore Store => new(DataSource);
 
     public static async Task<TestDatabase> CreateAsync(bool migrate = true)
@@ -51,7 +54,7 @@ public sealed class TestDatabase : IAsyncDisposable
         }
 
         var conn = new NpgsqlConnectionStringBuilder(admin) { Database = name, Pooling = true, MaxPoolSize = 64 }.ConnectionString;
-        var db = new TestDatabase(admin, name, NpgsqlDataSource.Create(conn));
+        var db = new TestDatabase(admin, name, NpgsqlDataSource.Create(conn)) { ConnectionString = conn };
         if (migrate) await IdentityDatabase.MigrateAsync(db.DataSource);
         return db;
     }

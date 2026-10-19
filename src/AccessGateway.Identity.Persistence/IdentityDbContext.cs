@@ -43,6 +43,36 @@ internal sealed class UsernameReservation
     public DateTimeOffset ReservedAt { get; set; }
 }
 
+/// <summary>Linha de <c>identity.provisioning_operations</c>: intenção durável de sincronizar uma identidade com o diretório. Sem dados pessoais nem segredos.</summary>
+internal sealed class ProvisioningOperationRecord
+{
+    public Guid OperationId { get; set; }
+
+    public Guid PersonId { get; set; }
+
+    public string Kind { get; set; } = "";
+
+    public string State { get; set; } = "";
+
+    public long Sequence { get; set; }
+
+    public int Attempts { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public DateTimeOffset NextAttemptAt { get; set; }
+
+    public Guid? LeaseToken { get; set; }
+
+    public DateTimeOffset? LeaseExpiresAt { get; set; }
+
+    public string? LastErrorCode { get; set; }
+
+    public long Version { get; set; }
+}
+
 internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> options) : DbContext(options)
 {
     public const string Schema = "identity";
@@ -51,9 +81,43 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
 
     public DbSet<UsernameReservation> UsernameReservations => Set<UsernameReservation>();
 
+    public DbSet<ProvisioningOperationRecord> ProvisioningOperations => Set<ProvisioningOperationRecord>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(Schema);
+
+        modelBuilder.Entity<ProvisioningOperationRecord>(e =>
+        {
+            e.ToTable("provisioning_operations", t =>
+            {
+                t.HasCheckConstraint("ck_prov_ops_kind", "kind IN ('CreateUser', 'UpdateUser', 'SetAccessState')");
+                t.HasCheckConstraint("ck_prov_ops_state", "state IN ('Pending', 'Processing', 'Succeeded', 'Failed', 'ReconciliationRequired')");
+                t.HasCheckConstraint("ck_prov_ops_attempts", "attempts >= 0");
+                t.HasCheckConstraint("ck_prov_ops_version", "version >= 1");
+                // Concessão (lease) só existe enquanto Processing; o erro é um CÓDIGO curto, nunca texto livre (sem espaço para dado pessoal ou segredo).
+                t.HasCheckConstraint("ck_prov_ops_lease", "(state = 'Processing') = (lease_token IS NOT NULL) AND (lease_token IS NULL) = (lease_expires_at IS NULL)");
+                t.HasCheckConstraint("ck_prov_ops_error_code", "last_error_code IS NULL OR last_error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
+            });
+            e.HasKey(x => x.OperationId).HasName("pk_provisioning_operations");
+            e.Property(x => x.OperationId).HasColumnName("operation_id").ValueGeneratedNever();
+            e.Property(x => x.PersonId).HasColumnName("person_id").IsRequired();
+            e.Property(x => x.Kind).HasColumnName("kind").HasMaxLength(16).IsRequired();
+            e.Property(x => x.State).HasColumnName("state").HasMaxLength(24).IsRequired();
+            e.Property(x => x.Sequence).HasColumnName("sequence").UseIdentityAlwaysColumn().ValueGeneratedOnAdd();
+            e.Property(x => x.Attempts).HasColumnName("attempts").HasDefaultValue(0);
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()").ValueGeneratedOnAdd();
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("now()").ValueGeneratedOnAddOrUpdate();
+            e.Property(x => x.NextAttemptAt).HasColumnName("next_attempt_at").HasDefaultValueSql("now()");
+            e.Property(x => x.LeaseToken).HasColumnName("lease_token");
+            e.Property(x => x.LeaseExpiresAt).HasColumnName("lease_expires_at");
+            e.Property(x => x.LastErrorCode).HasColumnName("last_error_code").HasMaxLength(64);
+            e.Property(x => x.Version).HasColumnName("version").HasDefaultValue(1L).ValueGeneratedOnAddOrUpdate().IsConcurrencyToken();
+            e.HasIndex(x => x.Sequence).IsUnique().HasDatabaseName("ux_prov_ops_sequence");
+            e.HasIndex(x => new { x.PersonId, x.Sequence }).HasDatabaseName("ix_prov_ops_person_sequence");
+            e.HasIndex(x => new { x.State, x.NextAttemptAt }).HasDatabaseName("ix_prov_ops_state_next");
+            e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_prov_ops_identity");
+        });
 
         modelBuilder.Entity<UsernameReservation>(e =>
         {

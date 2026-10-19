@@ -10,7 +10,7 @@ public class MigrationTests
     {
         await using var db = await TestDatabase.CreateAsync();
 
-        Assert.Equal(["identities", "username_reservations"], await Names(db, "SELECT table_name FROM information_schema.tables WHERE table_schema='identity' AND table_name NOT LIKE '\\_\\_%' ORDER BY 1"));
+        Assert.Equal(["identities", "provisioning_operations", "username_reservations"], await Names(db, "SELECT table_name FROM information_schema.tables WHERE table_schema='identity' AND table_name NOT LIKE '\\_\\_%' ORDER BY 1"));
         Assert.Equal(
             ["ux_identities_cpf_hmac", "ux_identities_email", "ux_identities_username"],
             await Names(db, "SELECT indexname FROM pg_indexes WHERE schemaname='identity' AND tablename='identities' AND indexdef LIKE 'CREATE UNIQUE%' AND indexname LIKE 'ux\\_%' ORDER BY 1"));
@@ -23,8 +23,8 @@ public class MigrationTests
         Assert.Equal(
             ["trg_identities_before_update", "trg_identities_no_delete", "trg_identities_no_truncate", "trg_reservations_immutable", "trg_reservations_no_truncate"],
             await Names(db, "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN ('identity.identities'::regclass,'identity.username_reservations'::regclass) ORDER BY 1"));
-        Assert.Equal(["20261019120023_InitialIdentity".Split('_')[1]], (await Names(db, "SELECT \"MigrationId\" FROM identity.__ef_migrations_history")).Select(x => x.Split('_')[1]).ToList());
-        Assert.Single(IdentityDatabase.MigrationNames());
+        Assert.Equal(["InitialIdentity", "ProvisioningOperations"], (await Names(db, "SELECT \"MigrationId\" FROM identity.__ef_migrations_history ORDER BY 1")).Select(x => x.Split((char)95)[1]).ToList());
+        Assert.Equal(2, IdentityDatabase.MigrationNames().Count);
     }
 
     [PgFact]
@@ -32,7 +32,7 @@ public class MigrationTests
     {
         await using var db = await TestDatabase.CreateAsync();
         await IdentityDatabase.MigrateAsync(db.DataSource);
-        Assert.Equal(1, await db.ScalarAsync<long>("SELECT count(*) FROM identity.__ef_migrations_history"));
+        Assert.Equal(2, await db.ScalarAsync<long>("SELECT count(*) FROM identity.__ef_migrations_history"));
     }
 
     [PgFact]
