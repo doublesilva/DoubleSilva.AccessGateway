@@ -1,22 +1,22 @@
 namespace AccessGateway.Identity.Application.Provisioning;
 
 /// <summary>
-/// Nomes dos atributos e do grupo que representam o vínculo e as evidências no diretório (mapeamento PREVISTO; nada disso foi validado contra o LLDAP real).
+/// Nomes dos atributos e do grupo que representam o vínculo e as evidências no diretório (T09.5.10: o LLDAP 0.6.3 só aceita letras, dígitos e hífen em nomes de atributo e os grava em minúsculas; sublinhado é recusado, por isso o prefixo é "gateway-").
 /// <list type="bullet">
-/// <item><c>gateway_person_id</c>: o <c>PersonId</c> (uuid em texto, formato "D", minúsculo). Imutável depois de gravado. É o vínculo; o username não é.</item>
-/// <item><c>gateway_profile_version</c> / <c>gateway_access_version</c>: maior versão da identidade EFETIVAMENTE aplicada ao perfil / ao acesso (concluída, não intencionada).</item>
-/// <item><c>gateway_profile_applying</c> / <c>gateway_access_applying</c>: marca de intenção gravada ANTES da mudança. Se for maior que a versão aplicada, a escrita ficou no meio.</item>
+/// <item><c>gateway-person-id</c>: o <c>PersonId</c> (uuid em texto, formato "D", minúsculo). Imutável depois de gravado. É o vínculo; o username não é.</item>
+/// <item><c>gateway-profile-version</c> / <c>gateway-access-version</c>: maior versão da identidade EFETIVAMENTE aplicada ao perfil / ao acesso (concluída, não intencionada).</item>
+/// <item><c>gateway-profile-applying</c> / <c>gateway-access-applying</c>: marca de intenção gravada ANTES da mudança. Se for maior que a versão aplicada, a escrita ficou no meio.</item>
 /// <item>grupo <c>gateway-disabled</c>: acesso bloqueado. Que ele bloqueie o login ainda será validado na integração.</item>
 /// </list>
 /// Dois marcadores separados (perfil e acesso) evitam que uma escrita de perfil seja lida como prova de uma mudança de acesso.
 /// </summary>
 public static class DirectoryEvidence
 {
-    public const string PersonId = "gateway_person_id";
-    public const string ProfileVersion = "gateway_profile_version";
-    public const string AccessVersion = "gateway_access_version";
-    public const string ProfileApplying = "gateway_profile_applying";
-    public const string AccessApplying = "gateway_access_applying";
+    public const string PersonId = "gateway-person-id";
+    public const string ProfileVersion = "gateway-profile-version";
+    public const string AccessVersion = "gateway-access-version";
+    public const string ProfileApplying = "gateway-profile-applying";
+    public const string AccessApplying = "gateway-access-applying";
     public const string BlockedGroup = "gateway-disabled";
 }
 

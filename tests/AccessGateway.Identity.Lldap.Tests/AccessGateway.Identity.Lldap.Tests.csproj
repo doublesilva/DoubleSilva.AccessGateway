@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- T09.5.10: adaptadores LLDAP reais contra LLDAP 0.6.3 + Authelia 4.39.28 + PostgreSQL 17 DESCARTÁVEIS (tests/identity-lldap/run.sh).
+       Sem o laboratório (LLDAP_HOST ausente) os testes de integração são ignorados. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\AccessGateway.Identity.Provisioning.Lldap\AccessGateway.Identity.Provisioning.Lldap.csproj" />
+    <ProjectReference Include="..\..\src\AccessGateway.Identity.Persistence\AccessGateway.Identity.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\AccessGateway.Identity.Protection\AccessGateway.Identity.Protection.csproj" />
+  </ItemGroup>
+
+</Project>
