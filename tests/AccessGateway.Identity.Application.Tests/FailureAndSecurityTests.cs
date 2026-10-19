@@ -146,7 +146,8 @@ public class SensitiveDataTests
         foreach (var type in assembly.GetExportedTypes())
         {
             var members = type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly).Where(m => !m.IsSpecialName).ToList();
-            Assert.DoesNotContain(members, m => m.ReturnType.IsAssignableTo(typeof(Cpf)) || m.ReturnType == typeof(ProtectedCpfValue) || m.Name.Contains("Recover", StringComparison.OrdinalIgnoreCase));
+            // RecoverExpiredAsync é recuperação de POSSE de operações (T09.5.7), nada a ver com CPF.
+            Assert.DoesNotContain(members, m => m.ReturnType.IsAssignableTo(typeof(Cpf)) || m.ReturnType == typeof(ProtectedCpfValue) || (m.Name.Contains("Recover", StringComparison.OrdinalIgnoreCase) && m.Name != "RecoverExpiredAsync"));
             Assert.DoesNotContain(type.GetProperties(), p => p.PropertyType == typeof(Cpf) || p.PropertyType == typeof(ICpfRecoverer));
         }
 
