@@ -174,6 +174,39 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
         return record is null ? null : ToStored(record);
     }
 
+    /// <summary>
+    /// Consulta CONSULTIVA de conflitos (sem lock): quais dos valores informados já pertencem a OUTRA identidade. O username conta também quando só a
+    /// reserva permanente o guarda. O CPF é comparado exclusivamente pelo HMAC (<paramref name="cpfHmac"/>), nunca em claro. A garantia definitiva
+    /// continua sendo a restrição única do banco no momento da gravação.
+    /// </summary>
+    public async Task<IReadOnlyList<IdentityField>> FindConflictFieldsAsync(Username? username, EmailAddress? email, byte[]? cpfHmac,
+        Guid? excludingPersonId, CancellationToken cancellationToken = default)
+    {
+        if (cpfHmac is not null && cpfHmac.Length != ProtectedCpf.HmacLength) throw new ArgumentException("O HMAC-SHA256 tem 32 bytes.", nameof(cpfHmac));
+        await using var db = NewContext();
+        var fields = new List<IdentityField>();
+        var other = excludingPersonId ?? Guid.Empty; // Guid.Empty nunca é PersonId válido: equivale a "sem exclusão"
+        if (username is not null)
+        {
+            var u = username.Value;
+            if (await db.UsernameReservations.AnyAsync(x => x.Username == u && x.PersonId != other, cancellationToken)) fields.Add(IdentityField.Username);
+        }
+
+        if (email is not null)
+        {
+            var e = email.Value;
+            if (await db.Identities.AnyAsync(x => x.Email == e && x.Id != other, cancellationToken)) fields.Add(IdentityField.Email);
+        }
+
+        if (cpfHmac is not null)
+        {
+            var h = cpfHmac;
+            if (await db.Identities.AnyAsync(x => x.CpfHmac == h && x.Id != other, cancellationToken)) fields.Add(IdentityField.Cpf);
+        }
+
+        return fields;
+    }
+
     /// <summary>Atualiza o perfil se (e só se) a versão ainda for <paramref name="expectedVersion"/>.</summary>
     public async Task<StoreResult<StoredIdentity>> UpdateProfileAsync(Guid personId, long expectedVersion, ProfileChanges changes, CancellationToken cancellationToken = default)
     {
