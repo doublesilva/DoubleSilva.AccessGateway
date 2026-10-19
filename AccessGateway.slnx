@@ -1,11 +1,13 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/AccessGateway.Identity/AccessGateway.Identity.csproj" />
+    <Project Path="src/AccessGateway.Identity.Persistence/AccessGateway.Identity.Persistence.csproj" />
     <Project Path="src/AccessGateway.Lldap/AccessGateway.Lldap.csproj" />
     <Project Path="src/AccessGateway.Users/AccessGateway.Users.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AccessGateway.Identity.Tests/AccessGateway.Identity.Tests.csproj" />
+    <Project Path="tests/AccessGateway.Identity.Persistence.Tests/AccessGateway.Identity.Persistence.Tests.csproj" />
     <Project Path="tests/AccessGateway.Lldap.Tests/AccessGateway.Lldap.Tests.csproj" />
     <Project Path="tests/AccessGateway.Users.Tests/AccessGateway.Users.Tests.csproj" />
   </Folder>

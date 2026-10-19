@@ -1,0 +1,258 @@
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace AccessGateway.Identity.Persistence;
+
+/// <summary>
+/// CPF já PROTEGIDO, produzido por outra camada (ainda não implementada): bytes cifrados opacos, identificador da chave e HMAC-SHA256 do
+/// CPF normalizado. Este módulo não cifra, não calcula HMAC e nunca recebe o CPF em claro.
+/// </summary>
+public sealed class ProtectedCpf
+{
+    public const int HmacLength = 32;
+
+    public ProtectedCpf(ReadOnlyMemory<byte> ciphertext, string keyId, ReadOnlyMemory<byte> hmac)
+    {
+        if (ciphertext.IsEmpty || ciphertext.Length > 1024) throw new ArgumentException("Texto cifrado vazio ou grande demais.", nameof(ciphertext));
+        if (string.IsNullOrWhiteSpace(keyId) || keyId.Length > 64) throw new ArgumentException("Identificador de chave inválido.", nameof(keyId));
+        if (hmac.Length != HmacLength) throw new ArgumentException("O HMAC-SHA256 tem 32 bytes.", nameof(hmac));
+        Ciphertext = ciphertext.ToArray();
+        KeyId = keyId;
+        Hmac = hmac.ToArray();
+    }
+
+    public ReadOnlyMemory<byte> Ciphertext { get; }
+
+    public string KeyId { get; }
+
+    public ReadOnlyMemory<byte> Hmac { get; }
+
+    /// <summary>Sem bytes nem chave na representação textual.</summary>
+    public override string ToString() => "ProtectedCpf(***)";
+}
+
+/// <summary>Identidade como armazenada. Não traz o CPF (só <see cref="Cpf"/> protegido): decifrar é de outra camada.</summary>
+public sealed record StoredIdentity(
+    Guid PersonId,
+    Username Username,
+    PersonName FullName,
+    EmailAddress Email,
+    PhoneNumber? Phone,
+    IdentityStatus Status,
+    ProtectedCpf Cpf,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    long Version)
+{
+    public override string ToString() => $"StoredIdentity({PersonId}, {Username}, {Status}, v{Version})";
+}
+
+public enum StoreError
+{
+    None,
+
+    /// <summary>Identidade inexistente.</summary>
+    NotFound,
+
+    /// <summary>Username, e-mail ou CPF já usado (ver <see cref="StoreResult{T}.ConflictFields"/>).</summary>
+    Conflict,
+
+    /// <summary>Já existe uma identidade com este <c>PersonId</c>.</summary>
+    DuplicateId,
+
+    /// <summary>A versão esperada não é mais a do banco: alguém alterou antes. Recarregue e reaplique.</summary>
+    ConcurrencyConflict,
+
+    /// <summary>Transição de status não permitida pelo domínio.</summary>
+    InvalidTransition,
+}
+
+public sealed class StoreResult<T>
+{
+    private readonly T? _value;
+
+    private StoreResult(T? value, StoreError error, IReadOnlyList<IdentityField> fields)
+    {
+        _value = value;
+        Error = error;
+        ConflictFields = fields;
+    }
+
+    public bool Succeeded => Error == StoreError.None;
+
+    public StoreError Error { get; }
+
+    /// <summary>Campos que colidiram (só para <see cref="StoreError.Conflict"/>); sem valores.</summary>
+    public IReadOnlyList<IdentityField> ConflictFields { get; }
+
+    public T Value => Succeeded ? _value! : throw new InvalidOperationException($"Operação falhou: {Error}.");
+
+    internal static StoreResult<T> Ok(T value) => new(value, StoreError.None, []);
+
+    internal static StoreResult<T> Fail(StoreError error, params IdentityField[] fields) => new(default, error, fields);
+
+    public override string ToString() => Succeeded ? "ok" : $"{Error} [{string.Join(",", ConflictFields)}]";
+}
+
+/// <summary>Alteração do telefone: definir/substituir ou remover. Ausente em <see cref="ProfileChanges"/> = não mexer.</summary>
+public sealed record PhoneChange
+{
+    private PhoneChange(PhoneNumber? value) => Value = value;
+
+    public PhoneNumber? Value { get; }
+
+    public static PhoneChange Set(PhoneNumber phone) => new(phone ?? throw new ArgumentNullException(nameof(phone)));
+
+    public static PhoneChange Clear() => new((PhoneNumber?)null);
+}
+
+/// <summary>Campos editáveis do perfil (o username NÃO está aqui: é imutável). Só o que for informado muda.</summary>
+public sealed record ProfileChanges(PersonName? FullName = null, EmailAddress? Email = null, PhoneChange? Phone = null, ProtectedCpf? Cpf = null)
+{
+    internal bool IsEmpty => FullName is null && Email is null && Phone is null && Cpf is null;
+}
+
+/// <summary>
+/// Armazenamento das identidades. <b>Não existe exclusão física</b> (nem método público, nem permissão do gatilho no banco): o
+/// desligamento é a mudança de status para <see cref="IdentityStatus.Disabled"/>, e o username fica reservado para sempre.
+/// Cada operação usa um contexto próprio e uma transação curta; conflitos viram <see cref="StoreResult{T}"/>, não exceções.
+/// </summary>
+public sealed class IdentityStore(NpgsqlDataSource dataSource)
+{
+    internal const string UsernameUnique = "ux_identities_username";
+    internal const string EmailUnique = "ux_identities_email";
+    internal const string CpfUnique = "ux_identities_cpf_hmac";
+    internal const string ReservationPk = "pk_username_reservations";
+    internal const string IdentityPk = "pk_identities";
+
+    private IdentityDbContext NewContext() => IdentityDatabase.CreateContext(dataSource);
+
+    /// <summary>Cria a identidade (e a reserva permanente do username) numa única transação. O status inicial é o do domínio (Pendente).</summary>
+    public async Task<StoreResult<StoredIdentity>> AddAsync(HumanIdentity identity, ProtectedCpf cpf, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        ArgumentNullException.ThrowIfNull(cpf);
+        await using var db = NewContext();
+        db.UsernameReservations.Add(new UsernameReservation { Username = identity.Username.Value, PersonId = identity.PersonId });
+        var record = new IdentityRecord
+        {
+            Id = identity.PersonId,
+            Username = identity.Username.Value,
+            FullName = identity.FullName.Value,
+            Email = identity.Email.Value,
+            Phone = identity.Phone?.E164,
+            Status = identity.Status,
+            CpfCiphertext = cpf.Ciphertext.ToArray(),
+            CpfKeyId = cpf.KeyId,
+            CpfHmac = cpf.Hmac.ToArray(),
+        };
+        db.Identities.Add(record);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException e) when (Classify(e) is { } failure)
+        {
+            return failure.ToResult<StoredIdentity>();
+        }
+
+        return StoreResult<StoredIdentity>.Ok(ToStored(record));
+    }
+
+    public async Task<StoredIdentity?> GetAsync(Guid personId, CancellationToken cancellationToken = default)
+    {
+        await using var db = NewContext();
+        var record = await db.Identities.AsNoTracking().SingleOrDefaultAsync(x => x.Id == personId, cancellationToken);
+        return record is null ? null : ToStored(record);
+    }
+
+    public async Task<StoredIdentity?> FindByUsernameAsync(Username username, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(username);
+        await using var db = NewContext();
+        var record = await db.Identities.AsNoTracking().SingleOrDefaultAsync(x => x.Username == username.Value, cancellationToken);
+        return record is null ? null : ToStored(record);
+    }
+
+    /// <summary>Atualiza o perfil se (e só se) a versão ainda for <paramref name="expectedVersion"/>.</summary>
+    public async Task<StoreResult<StoredIdentity>> UpdateProfileAsync(Guid personId, long expectedVersion, ProfileChanges changes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        await using var db = NewContext();
+        var record = await db.Identities.SingleOrDefaultAsync(x => x.Id == personId, cancellationToken);
+        if (record is null) return StoreResult<StoredIdentity>.Fail(StoreError.NotFound);
+        if (changes.FullName is not null) record.FullName = changes.FullName.Value;
+        if (changes.Email is not null) record.Email = changes.Email.Value;
+        if (changes.Phone is not null) record.Phone = changes.Phone.Value?.E164;
+        if (changes.Cpf is not null)
+        {
+            record.CpfCiphertext = changes.Cpf.Ciphertext.ToArray();
+            record.CpfKeyId = changes.Cpf.KeyId;
+            record.CpfHmac = changes.Cpf.Hmac.ToArray();
+        }
+
+        return await SaveAsync(db, record, expectedVersion, cancellationToken);
+    }
+
+    /// <summary>Muda o status (regras de <see cref="HumanIdentity.IsAllowed"/>) se a versão ainda for a esperada. Desativar NÃO libera nada.</summary>
+    public async Task<StoreResult<StoredIdentity>> SetStatusAsync(Guid personId, long expectedVersion, IdentityStatus to, CancellationToken cancellationToken = default)
+    {
+        if (!Enum.IsDefined(to)) throw new ArgumentOutOfRangeException(nameof(to));
+        await using var db = NewContext();
+        var record = await db.Identities.SingleOrDefaultAsync(x => x.Id == personId, cancellationToken);
+        if (record is null) return StoreResult<StoredIdentity>.Fail(StoreError.NotFound);
+        if (!HumanIdentity.IsAllowed(record.Status, to)) return StoreResult<StoredIdentity>.Fail(StoreError.InvalidTransition);
+        record.Status = to;
+        return await SaveAsync(db, record, expectedVersion, cancellationToken);
+    }
+
+    private static async Task<StoreResult<StoredIdentity>> SaveAsync(IdentityDbContext db, IdentityRecord record, long expectedVersion, CancellationToken ct)
+    {
+        db.Entry(record).Property(x => x.Version).OriginalValue = expectedVersion; // UPDATE ... WHERE id = @id AND version = @esperada
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return StoreResult<StoredIdentity>.Fail(StoreError.ConcurrencyConflict);
+        }
+        catch (DbUpdateException e) when (Classify(e) is { } failure)
+        {
+            return failure.ToResult<StoredIdentity>();
+        }
+
+        return StoreResult<StoredIdentity>.Ok(ToStored(record));
+    }
+
+    private readonly record struct Failure(StoreError Error, IdentityField[] Fields)
+    {
+        public StoreResult<T> ToResult<T>() => StoreResult<T>.Fail(Error, Fields);
+    }
+
+    /// <summary>Traduz violações de unicidade pelo NOME da restrição (nunca pelo texto com valores).</summary>
+    private static Failure? Classify(DbUpdateException e)
+    {
+        if (e.InnerException is not PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pg) return null;
+        return pg.ConstraintName switch
+        {
+            UsernameUnique or ReservationPk => new Failure(StoreError.Conflict, [IdentityField.Username]),
+            EmailUnique => new Failure(StoreError.Conflict, [IdentityField.Email]),
+            CpfUnique => new Failure(StoreError.Conflict, [IdentityField.Cpf]),
+            IdentityPk or "ux_username_reservations_person_id" => new Failure(StoreError.DuplicateId, []),
+            _ => null,
+        };
+    }
+
+    private static StoredIdentity ToStored(IdentityRecord r) => new(
+        r.Id,
+        Username.Create(r.Username).Value,
+        PersonName.Create(r.FullName).Value,
+        EmailAddress.Create(r.Email).Value,
+        r.Phone is null ? null : PhoneNumber.Create(r.Phone).Value,
+        r.Status,
+        new ProtectedCpf(r.CpfCiphertext, r.CpfKeyId, r.CpfHmac),
+        r.CreatedAt,
+        r.UpdatedAt,
+        r.Version);
+}
