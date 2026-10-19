@@ -144,9 +144,14 @@ public sealed class LdapLab : IAsyncLifetime
         foreach (var g in (await Gql("{groups{id displayName}}")).GetProperty("groups").EnumerateArray())
             _groups[g.GetProperty("displayName").GetString()!] = g.GetProperty("id").GetInt32();
         foreach (var name in new[] { "gateway-disabled", "service-accounts", "home-user" })
-            _groups[name] = (await Gql($"mutation{{createGroup(name:\"{name}\"){{id}}}}")).GetProperty("createGroup").GetProperty("id").GetInt32();
+            if (!_groups.ContainsKey(name)) _groups[name] = (await Gql($"mutation{{createGroup(name:\"{name}\"){{id}}}}")).GetProperty("createGroup").GetProperty("id").GetInt32();
+        // GATEWAY_SCHEMA_PREAPPLIED=1: o esquema foi criado por scripts/lldap-identity-schema.sh (T09.5.11); o laboratório não o cria
+        if (Environment.GetEnvironmentVariable("GATEWAY_SCHEMA_PREAPPLIED") != "1")
         foreach (var attr in new[] { "gateway-person-id", "gateway-profile-version", "gateway-access-version", "gateway-profile-applying", "gateway-access-applying", "phone" })
-            await Gql($"mutation{{addUserAttribute(name:\"{attr}\",attributeType:STRING,isList:false,isVisible:true,isEditable:true){{ok}}}}");
+        {
+            var marker = attr.StartsWith("gateway-", StringComparison.Ordinal); // contrato T09.5.11: marcadores invisíveis e não editáveis; phone visível/editável
+            await Gql($"mutation{{addUserAttribute(name:\"{attr}\",attributeType:STRING,isList:false,isVisible:{(!marker).ToString().ToLowerInvariant()},isEditable:{(!marker).ToString().ToLowerInvariant()}){{ok}}}}");
+        }
 
         using var adminLdap = new LdapPasswordClient(Ldap("admin", AdminPassword));
         foreach (var (user, pw, group) in new[] { ("gateway-api", ApiPassword, "lldap_admin"), ("gateway-pw", PwPassword, "lldap_password_manager") })

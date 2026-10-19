@@ -140,6 +140,6 @@ done < <( { docker run --rm -v "$ID-state:/state:ro" --entrypoint cat "$SDK" /st
 [ "$LEAK" = 0 ] && [ "$SECRETS" -gt 0 ] && ok "$SECRETS segredos de laboratório: nenhum nos logs (LLDAP, Authelia, PostgreSQL, testes, build) nem no docker inspect" || bad "segredos vazaram ($LEAK) ou não havia segredos ($SECRETS)"
 grep -qiE "12345678901|cpf=" "$OUT"/tests-*.log && bad "padrão de CPF na saída dos testes" || ok "nenhum CPF na saída dos testes"
 [ "$SALDO_BEFORE" = "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' saldo360-postgres 2> /dev/null || echo ausente)" ] && ok "PostgreSQL do Saldo360 intacto (outro contêiner, outra rede)" || bad "Saldo360 mudou"
-[ -z "$(git status --porcelain -- compose.yml compose.lldap.yml authelia caddy lldap scripts src/AccessGateway.Lldap)" ] && ok "produção, compose, Authelia, Caddy, LLDAP e AccessGateway.Lldap: nenhuma alteração" || bad "arquivos protegidos alterados"
+[ -z "$(git status --porcelain -- compose.yml compose.lldap.yml authelia caddy lldap scripts/lldap-service-group.sh scripts/lldap-gateway-accounts.sh scripts/authelia-backend.sh src/AccessGateway.Lldap)" ] && ok "produção, compose, Authelia, Caddy, LLDAP e AccessGateway.Lldap: nenhuma alteração" || bad "arquivos protegidos alterados"
 printf '\nRESULTADO identity-lldap: %s PASS, %s FAIL\n' "$PASS" "$FAIL" | tee -a "$OUT/run.log"
 [ "$FAIL" = 0 ]
