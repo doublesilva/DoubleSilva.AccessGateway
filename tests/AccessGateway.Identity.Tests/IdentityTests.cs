@@ -18,18 +18,18 @@ public class HumanIdentityTests
         Assert.Equal("ana.silva", identity.Username.Value);
         Assert.Equal("ana.silva@example.com", identity.Email.Value);
         Assert.Equal("52998224725", identity.Cpf.Digits);
-        Assert.Equal("+5551999990001", identity.Phone.E164);
+        Assert.Equal("+5551999990001", identity.Phone!.E164);
         Assert.Equal(IdentityStatus.Pending, identity.Status);
     }
 
     [Fact]
-    public void Os_cinco_campos_sao_obrigatorios_e_todos_os_erros_sao_devolvidos()
+    public void Os_quatro_campos_obrigatorios_devolvem_todos_os_erros_e_o_telefone_vazio_nao_e_erro()
     {
-        var r = HumanIdentity.Register(Guid.NewGuid(), new HumanIdentityInput(null, "", "  ", null, ""));
+        var r = HumanIdentity.Register(Guid.NewGuid(), new HumanIdentityInput(null, "", "  ", null, "  "));
 
         Assert.False(r.IsSuccess);
         Assert.Equal(
-            [IdentityField.FullName, IdentityField.Username, IdentityField.Email, IdentityField.Cpf, IdentityField.Phone],
+            [IdentityField.FullName, IdentityField.Username, IdentityField.Email, IdentityField.Cpf],
             r.Errors.Select(e => e.Field));
         Assert.All(r.Errors, e => Assert.Equal(IdentityErrorCode.Required, e.Code));
         Assert.Throws<IdentityValidationException>(() => r.Value);
@@ -40,8 +40,7 @@ public class HumanIdentityTests
     [InlineData(IdentityField.Username)]
     [InlineData(IdentityField.Email)]
     [InlineData(IdentityField.Cpf)]
-    [InlineData(IdentityField.Phone)]
-    public void Cada_campo_ausente_impede_o_cadastro_sem_excecao(IdentityField missing)
+    public void Cada_campo_obrigatorio_ausente_impede_o_cadastro_sem_excecao(IdentityField missing)
     {
         var v = Valid();
         var input = missing switch
@@ -49,10 +48,62 @@ public class HumanIdentityTests
             IdentityField.FullName => v with { FullName = null },
             IdentityField.Username => v with { Username = null },
             IdentityField.Email => v with { Email = null },
-            IdentityField.Cpf => v with { Cpf = null },
-            _ => v with { Phone = null },
+            _ => v with { Cpf = null },
         };
         Assert.Equal(new IdentityError(missing, IdentityErrorCode.Required), Assert.Single(HumanIdentity.Register(Guid.NewGuid(), input).Errors));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Criacao_sem_telefone_e_valida_e_nao_guarda_string_vazia(string? phone)
+    {
+        var identity = HumanIdentity.Register(Guid.NewGuid(), Valid() with { Phone = phone }).Value;
+        Assert.Null(identity.Phone);
+        Assert.Equal(IdentityStatus.Pending, identity.Status);
+        Assert.Null(HumanIdentityFields.Validate(Valid() with { Phone = phone }).Value.Phone);
+    }
+
+    [Fact]
+    public void Telefone_informado_invalido_continua_sendo_erro_mesmo_sendo_opcional()
+    {
+        foreach (var (phone, code) in new[] { ("(20) 99999-0001", IdentityErrorCode.InvalidArea), ("9999-0001", IdentityErrorCode.TooShort), ("51 9999O-0001", IdentityErrorCode.InvalidCharacters) })
+            Assert.Equal(new IdentityError(IdentityField.Phone, code), Assert.Single(HumanIdentity.Register(Guid.NewGuid(), Valid() with { Phone = phone }).Errors));
+    }
+
+    [Fact]
+    public void Adicionar_substituir_e_remover_telefone()
+    {
+        var identity = HumanIdentity.Register(Guid.NewGuid(), Valid() with { Phone = null }).Value;
+        Assert.Null(identity.Phone);
+
+        identity.ChangePhone(PhoneNumber.Create("(51) 99999-0001").Value); // adiciona
+        Assert.Equal("+5551999990001", identity.Phone!.E164);
+        identity.ChangePhone(PhoneNumber.Create("+351 912 345 678").Value); // substitui
+        Assert.Equal("+351912345678", identity.Phone!.E164);
+        identity.RemovePhone();
+        Assert.Null(identity.Phone);
+        identity.RemovePhone(); // idempotente
+        Assert.Null(identity.Phone);
+        Assert.Throws<ArgumentNullException>(() => identity.ChangePhone(null!)); // remover é explícito
+    }
+
+    [Fact]
+    public void Remover_telefone_nao_afeta_os_demais_campos()
+    {
+        var identity = HumanIdentity.Register(Guid.NewGuid(), Valid()).Value;
+        var (id, user, name, mail, cpf) = (identity.PersonId, identity.Username, identity.FullName, identity.Email, identity.Cpf);
+        identity.Activate();
+        identity.RemovePhone();
+        Assert.Equal((id, user, name, mail, cpf, IdentityStatus.Active), (identity.PersonId, identity.Username, identity.FullName, identity.Email, identity.Cpf, identity.Status));
+    }
+
+    [Fact]
+    public void Restore_aceita_identidade_sem_telefone()
+    {
+        var fields = HumanIdentityFields.Validate(Valid() with { Phone = null }).Value;
+        Assert.Null(HumanIdentity.Restore(Guid.NewGuid(), fields, IdentityStatus.Active).Phone);
     }
 
     [Fact]
@@ -80,7 +131,7 @@ public class HumanIdentityTests
         Assert.Equal("Ana Maria Silva", identity.FullName.Value);
         Assert.Equal("ana@novo.example", identity.Email.Value);
         Assert.Equal("11144477735", identity.Cpf.Digits);
-        Assert.Equal("+551123456789", identity.Phone.E164);
+        Assert.Equal("+551123456789", identity.Phone!.E164);
         Assert.Throws<ArgumentNullException>(() => identity.ChangeEmail(null!));
     }
 
@@ -147,7 +198,7 @@ public class SensitiveDataTests
         var identity = HumanIdentity.Register(Guid.NewGuid(), new HumanIdentityInput(Name, "ana.s", Email, CpfText, PhoneText)).Value;
         var texts = new[]
         {
-            identity.ToString(), identity.FullName.ToString(), identity.Email.ToString(), identity.Cpf.ToString(), identity.Phone.ToString(),
+            identity.ToString(), identity.FullName.ToString(), identity.Email.ToString(), identity.Cpf.ToString(), identity.Phone!.ToString(),
             HumanIdentityFields.Validate(new HumanIdentityInput(Name, "ana.s", Email, CpfText, PhoneText)).Value.ToString(),
             UniqueIdentityKeys.Of(identity).ToString(),
         };
@@ -161,7 +212,7 @@ public class SensitiveDataTests
 
         Assert.Equal("***.***.***-25", identity.Cpf.ToString());
         Assert.Equal("a***@example.com", identity.Email.ToString());
-        Assert.Equal("+55*******0001", identity.Phone.ToString());
+        Assert.Equal("+55*******0001", identity.Phone!.ToString());
     }
 
     [Theory]

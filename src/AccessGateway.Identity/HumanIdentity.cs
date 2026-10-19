@@ -16,13 +16,13 @@ public enum IdentityStatus
     Disabled,
 }
 
-/// <summary>Dados brutos de cadastro/edição, como chegam de fora. Todos os cinco campos são obrigatórios para pessoas.</summary>
+/// <summary>Dados brutos de cadastro/edição, como chegam de fora. Nome, username, e-mail e CPF são obrigatórios; o telefone é OPCIONAL (null, vazio ou só espaços = sem telefone).</summary>
 public sealed record HumanIdentityInput(string? FullName, string? Username, string? Email, string? Cpf, string? Phone);
 
-/// <summary>Os cinco campos já validados e normalizados.</summary>
-public sealed record HumanIdentityFields(PersonName FullName, Username Username, EmailAddress Email, Cpf Cpf, PhoneNumber Phone)
+/// <summary>Os campos já validados e normalizados. <see cref="Phone"/> é <c>null</c> quando a pessoa não tem telefone (nunca uma string vazia).</summary>
+public sealed record HumanIdentityFields(PersonName FullName, Username Username, EmailAddress Email, Cpf Cpf, PhoneNumber? Phone)
 {
-    /// <summary>Valida os cinco campos de uma vez e devolve TODOS os erros (não para no primeiro), sem valores.</summary>
+    /// <summary>Valida os campos de uma vez e devolve TODOS os erros (não para no primeiro), sem valores.</summary>
     public static Result<HumanIdentityFields> Validate(HumanIdentityInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -30,11 +30,12 @@ public sealed record HumanIdentityFields(PersonName FullName, Username Username,
         var username = Identity.Username.Create(input.Username);
         var email = EmailAddress.Create(input.Email);
         var cpf = Identity.Cpf.Create(input.Cpf);
-        var phone = PhoneNumber.Create(input.Phone);
-        var errors = name.Errors.Concat(username.Errors).Concat(email.Errors).Concat(cpf.Errors).Concat(phone.Errors).ToList();
+        // Telefone opcional: ausente => sem telefone; informado => validado pelo padrão existente (E.164).
+        var phone = string.IsNullOrWhiteSpace(input.Phone) ? null : PhoneNumber.Create(input.Phone);
+        var errors = name.Errors.Concat(username.Errors).Concat(email.Errors).Concat(cpf.Errors).Concat(phone?.Errors ?? []).ToList();
         return errors.Count > 0
             ? Result<HumanIdentityFields>.Fail(errors)
-            : Result<HumanIdentityFields>.Ok(new HumanIdentityFields(name.Value, username.Value, email.Value, cpf.Value, phone.Value));
+            : Result<HumanIdentityFields>.Ok(new HumanIdentityFields(name.Value, username.Value, email.Value, cpf.Value, phone?.Value));
     }
 
     /// <summary>Sem dados pessoais na representação textual.</summary>
@@ -47,7 +48,7 @@ public sealed record HumanIdentityFields(PersonName FullName, Username Username,
 /// <list type="bullet">
 /// <item><see cref="PersonId"/> é a chave interna (UUID, gerada fora do LLDAP); não muda nunca.</item>
 /// <item><see cref="Username"/> é definido na criação e <b>não pode ser renomeado</b>: não há setter nem operação para isso.</item>
-/// <item>Nome, e-mail, CPF e telefone são editáveis (quem pode editar o quê é regra de aplicação/auditoria, não deste tipo).</item>
+/// <item>Nome, e-mail, CPF e telefone (opcional) são editáveis (quem pode editar o quê é regra de aplicação/auditoria, não deste tipo).</item>
 /// <item>Status: <c>Pending → Active</c>, <c>Pending → Disabled</c>, <c>Active → Disabled</c>, <c>Disabled → Active</c>.
 /// Voltar a <c>Pending</c> não é permitido. Repetir o estado atual é aceito (idempotente).</item>
 /// </list>
@@ -76,7 +77,8 @@ public sealed class HumanIdentity
 
     public Cpf Cpf { get; private set; }
 
-    public PhoneNumber Phone { get; private set; }
+    /// <summary>Opcional: <c>null</c> = sem telefone.</summary>
+    public PhoneNumber? Phone { get; private set; }
 
     public IdentityStatus Status { get; private set; }
 
@@ -105,7 +107,11 @@ public sealed class HumanIdentity
 
     public void ChangeCpf(Cpf value) => Cpf = value ?? throw new ArgumentNullException(nameof(value));
 
+    /// <summary>Adiciona ou substitui o telefone. Para remover use <see cref="RemovePhone"/> (null não é aceito: evita remover por engano).</summary>
     public void ChangePhone(PhoneNumber value) => Phone = value ?? throw new ArgumentNullException(nameof(value));
+
+    /// <summary>Remove o telefone (idempotente).</summary>
+    public void RemovePhone() => Phone = null;
 
     /// <summary>Pending/Disabled → Active.</summary>
     public Result<IdentityStatus> Activate() => Transition(IdentityStatus.Active);
