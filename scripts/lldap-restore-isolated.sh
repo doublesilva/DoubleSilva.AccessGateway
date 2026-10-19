@@ -46,7 +46,8 @@ trap cleanup EXIT
 chmod 700 "$W"; mkdir -p "$W/data" "$W/secrets" "$W/in"
 cp "$DB" "$W/in/users.db"; [ ! -f "$DB.json" ] || cp "$DB.json" "$W/in/users.db.json"
 cp "$SEED" "$W/secrets/KEY_SEED"; rnd > "$W/secrets/JWT_SECRET"; rnd > "$W/secrets/ADMIN_PASSWORD"
-chmod 444 "$W/secrets"/*; chmod 777 "$W/data"
+# o LLDAP abre os segredos como o usuário "lldap" (uid 1000): a pasta montada precisa ser atravessável; o diretório pai $W (700) continua fechando o acesso no host
+chmod 755 "$W/secrets"; chmod 444 "$W/secrets"/*; chmod 777 "$W/data"
 
 say "[1/4] verificando a cópia (integridade do SQLite, tabelas, metadados)"
 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -e PYTHONDONTWRITEBYTECODE=1 \
