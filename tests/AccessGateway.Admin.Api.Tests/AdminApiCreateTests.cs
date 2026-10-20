@@ -76,9 +76,11 @@ public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
         return new { fullName = name, username = username ?? $"pessoa.t{n}", email = email ?? $"pessoa.t{n}@example.test", cpf = cpf ?? Cpf(), phone };
     }
 
-    internal static HttpRequestMessage Post(object? body, string? token, string? raw = null, string contentType = "application/json")
+    /// <param name="idempotencyKey">"auto" = UUID novo por requisição; null = sem cabeçalho; outro valor = enviado como está.</param>
+    internal static HttpRequestMessage Post(object? body, string? token, string? raw = null, string contentType = "application/json", string? idempotencyKey = "auto")
     {
         var r = new HttpRequestMessage(HttpMethod.Post, "/api/admin/users");
+        if (idempotencyKey is not null) r.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey == "auto" ? Guid.NewGuid().ToString() : idempotencyKey);
         if (token is not null) r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         r.Content = raw is not null ? new StringContent(raw, System.Text.Encoding.UTF8, contentType) : JsonContent.Create(body);
         return r;
@@ -128,7 +130,7 @@ public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.Equal("Pending", j.GetProperty("directoryProvisioning").GetString());
         Assert.Contains("pendente", j.GetProperty("message").GetString());
         Assert.False(string.IsNullOrEmpty(j.GetProperty("phone").GetString()));
-        Assert.Equal(["directoryProvisioning", "email", "fullName", "identityVersion", "message", "personId", "phone", "status", "username"], j.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(["directoryProvisioning", "email", "fullName", "idempotentReplay", "identityVersion", "message", "personId", "phone", "status", "username"], j.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
         foreach (var w in new[] { cpf, "cpf", "hmac", "cipher", "key" }) Assert.DoesNotContain(w, body, StringComparison.OrdinalIgnoreCase);
 
         // o Location leva à consulta (leitura segregada) com os mesmos dados
@@ -405,7 +407,7 @@ public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
         var j = JsonDocument.Parse(body).RootElement;
         Assert.Equal("urn:accessgateway:problem:outcome-unknown", j.GetProperty("type").GetString());
         Assert.Equal("unknown", j.GetProperty("outcome").GetString());
-        Assert.Contains("by-username", j.GetProperty("detail").GetString()); // orientação de reconciliação
+        Assert.Contains("Idempotency-Key", j.GetProperty("detail").GetString()); // orientação de reconciliação
         AssertSanitized(body);
         Assert.Equal(1, stub.Calls); // nenhuma repetição automática
     }
@@ -444,7 +446,7 @@ public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
     {
         public int Calls;
 
-        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null)
+        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null)
         {
             Interlocked.Increment(ref Calls);
             var failed = typeof(IdentityResult<IdentityView>).GetMethod("Failed", BindingFlags.NonPublic | BindingFlags.Static)!;

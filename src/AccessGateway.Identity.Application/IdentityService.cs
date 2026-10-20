@@ -36,7 +36,7 @@ public sealed class IdentityService : IIdentityService
         _newId = idGenerator ?? Guid.CreateVersion7;
     }
 
-    public async Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null)
+    public async Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         var personId = _newId(); // definitivo, ANTES de cifrar: entra como dado autenticado da cifra
@@ -49,9 +49,11 @@ public sealed class IdentityService : IIdentityService
             if (!registered.IsSuccess)
             {
                 var conflicts = registered.Errors.Where(e => e.Code == IdentityErrorCode.AlreadyInUse).Select(e => e.Field).ToList();
-                return conflicts.Count > 0 && conflicts.Count == registered.Errors.Count
+                var rejected = conflicts.Count > 0 && conflicts.Count == registered.Errors.Count
                     ? IdentityResult<IdentityView>.Conflicted(conflicts)
                     : IdentityResult<IdentityView>.Invalid(registered.Errors);
+                // T09.6.11: um reenvio da MESMA requisição depois do commit encontra a identidade já criada (username/e-mail/CPF "em uso"): isso é reenvio, não conflito
+                return idempotency is not null && rejected.Error == ApplicationError.Conflict ? await ResolveIdempotencyAsync(idempotency, rejected, cancellationToken) : rejected;
             }
 
             identity = registered.Value;
@@ -77,13 +79,33 @@ public sealed class IdentityService : IIdentityService
 
         try
         {
-            var added = await _store.AddAsync(identity, cpf, cancellationToken, ProvisioningIds.Intent(ProvisioningKind.CreateUser, personId, 1), audit);
-            return Map(added);
+            var added = await _store.AddAsync(identity, cpf, cancellationToken, ProvisioningIds.Intent(ProvisioningKind.CreateUser, personId, 1), audit, idempotency);
+            var mapped = Map(added);
+            return idempotency is not null && mapped.Error == ApplicationError.Conflict ? await ResolveIdempotencyAsync(idempotency, mapped, cancellationToken) : mapped;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             // O resultado é desconhecido até que se consulte: o PersonId é único, então a existência da linha decide.
             return await ResolveCreateOutcomeAsync(personId, cancellationToken);
+        }
+    }
+
+    /// <summary>Confere se um "conflito" é na verdade o reenvio (ou a reutilização indevida) de uma chave de idempotência já confirmada. Só leitura: nada foi gravado.</summary>
+    private async Task<IdentityResult<IdentityView>> ResolveIdempotencyAsync(AdminIdempotency idempotency, IdentityResult<IdentityView> original, CancellationToken ct)
+    {
+        try
+        {
+            var found = await _store.LookupIdempotencyAsync(idempotency, ct);
+            return found.Status switch
+            {
+                IdempotencyStatus.SameRequest => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotentReplay),
+                IdempotencyStatus.DifferentRequest => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotencyKeyConflict),
+                _ => original,
+            };
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.NotApplied); // só leitura falhou: nada foi gravado
         }
     }
 
@@ -264,6 +286,8 @@ public sealed class IdentityService : IIdentityService
             StoreError.DuplicateId => IdentityResult<IdentityView>.Conflicted([IdentityField.Username]),
             StoreError.ConcurrencyConflict => IdentityResult<IdentityView>.Failed(ApplicationError.VersionConflict),
             StoreError.InvalidTransition => IdentityResult<IdentityView>.Failed(ApplicationError.InvalidTransition),
+            StoreError.IdempotencyReplay => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotentReplay),
+            StoreError.IdempotencyKeyConflict => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotencyKeyConflict),
             StoreError.ProvisioningConflict => IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.NotApplied), // transação desfeita inteira
             _ => IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.Unknown),
         };

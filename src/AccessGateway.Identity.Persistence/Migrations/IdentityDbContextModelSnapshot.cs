@@ -104,6 +104,74 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.AdminIdempotencyRecord", b =>
+                {
+                    b.Property<byte[]>("KeyId")
+                        .HasColumnType("bytea")
+                        .HasColumnName("key_id");
+
+                    b.Property<byte[]>("ActorId")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("actor_id");
+
+                    b.Property<DateTimeOffset>("CompletedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("operation");
+
+                    b.Property<Guid>("PersonId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("person_id");
+
+                    b.Property<byte[]>("RequestFingerprint")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("request_fingerprint");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("state");
+
+                    b.HasKey("KeyId")
+                        .HasName("pk_admin_idempotency_keys");
+
+                    b.HasIndex("ActorId")
+                        .HasDatabaseName("ix_admin_idem_actor");
+
+                    b.HasIndex("PersonId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_admin_idem_person_id");
+
+                    b.ToTable("admin_idempotency_keys", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_admin_idem_actor", "octet_length(actor_id) = 32");
+
+                            t.HasCheckConstraint("ck_admin_idem_fingerprint", "octet_length(request_fingerprint) = 32");
+
+                            t.HasCheckConstraint("ck_admin_idem_key_id", "octet_length(key_id) = 32");
+
+                            t.HasCheckConstraint("ck_admin_idem_operation", "operation IN ('CreateUser')");
+
+                            t.HasCheckConstraint("ck_admin_idem_state", "state IN ('Completed')");
+                        });
+                });
+
             modelBuilder.Entity("AccessGateway.Identity.Persistence.IdentityRecord", b =>
                 {
                     b.Property<Guid>("Id")
@@ -353,6 +421,16 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_username_reservations_username", "username ~ '^[a-z][a-z0-9._-]{1,31}$'");
                         });
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.AdminIdempotencyRecord", b =>
+                {
+                    b.HasOne("AccessGateway.Identity.Persistence.IdentityRecord", null)
+                        .WithMany()
+                        .HasForeignKey("PersonId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_admin_idem_identity");
                 });
 
             modelBuilder.Entity("AccessGateway.Identity.Persistence.IdentityRecord", b =>

@@ -28,6 +28,12 @@ public enum ApplicationError
 
     /// <summary>Falha de armazenamento; ver <see cref="IdentityResult{T}.Outcome"/> para saber se a operação foi aplicada.</summary>
     StorageFailure,
+
+    /// <summary>A chave de idempotência já tem resultado confirmado para a MESMA requisição (nada foi gravado; use o resultado anterior).</summary>
+    IdempotentReplay,
+
+    /// <summary>A chave de idempotência já foi usada com requisição DIFERENTE (nada foi gravado).</summary>
+    IdempotencyKeyConflict,
 }
 
 /// <summary>O que se sabe sobre o efeito de uma operação que falhou por armazenamento.</summary>
@@ -147,7 +153,7 @@ public sealed record UpdateProfileCommand(Guid PersonId, long ExpectedVersion, s
 /// </summary>
 public interface IIdentityService
 {
-    Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null);
+    Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null);
 
     Task<IdentityResult<IdentityView>> GetAsync(Guid personId, CancellationToken cancellationToken = default);
 

@@ -75,3 +75,9 @@ GRANT INSERT ON identity.admin_audit_events TO agw_api;
 -- A visão pertence ao dono da tabela e executa com os privilégios dele: o papel NÃO recebe SELECT na tabela identity.admin_audit_events.
 -- agw_api continua só com INSERT na tabela; agw_worker, agw_monitor e PUBLIC continuam sem acesso a tabela e visão.
 GRANT SELECT ON identity.admin_audit_events_for_read TO agw_api_ro;
+
+-- ===== T09.6.11 — idempotência do cadastro administrativo =====
+-- agw_api: INSERT e SELECT em identity.admin_idempotency_keys (reivindicar a chave na transação da criação e consultar o resultado confirmado). Sem UPDATE, DELETE
+-- ou TRUNCATE (e os gatilhos da tabela também os recusam). agw_api_ro, agw_worker, agw_monitor e PUBLIC: nenhum privilégio. A tabela só guarda valores não
+-- reversíveis (HMACs); nenhum dado pessoal.
+GRANT INSERT, SELECT ON identity.admin_idempotency_keys TO agw_api;

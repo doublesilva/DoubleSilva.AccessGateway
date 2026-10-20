@@ -45,7 +45,7 @@ namespace AccessGateway.Admin.Api
     }
 
     /// <summary>Resposta do cadastro: os sete campos públicos + o estado do provisionamento. Nunca CPF, HMAC, cifra ou chave.</summary>
-    public sealed record CreatedUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion, string DirectoryProvisioning, string Message);
+    public sealed record CreatedUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion, string DirectoryProvisioning, string Message, bool IdempotentReplay);
 
     /// <summary>Resposta da edição: os sete campos públicos + se houve mudança e o estado da projeção. Nunca CPF, HMAC, cifra ou chave.</summary>
     public sealed record UpdatedUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion, bool Changed, string DirectoryProvisioning, string Message);
@@ -110,6 +110,7 @@ namespace AccessGateway.Admin.Api
         public Task StartAsync(CancellationToken cancellationToken)
         {
             _ = services.GetRequiredService<ICpfProtector>();
+            _ = services.GetRequiredService<IdempotencyKeyring>();
             return Task.CompletedTask;
         }
 
@@ -145,7 +146,9 @@ namespace AccessGateway.Admin.Api
                 return new CpfProtector(CpfKeyring.LoadFromFiles(new CpfKeyFiles(c.EncryptionKeysDirectory, c.ActiveKeyId, c.HmacKeyFile) { RequireRestrictedFileModes = c.RequireRestrictedFileModes }));
             });
             builder.Services.AddSingleton<IIdentityService>(sp => new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")), sp.GetRequiredService<ICpfProtector>()));
-            builder.Services.AddHostedService<CpfKeyStartupCheck>(); // chaves ilegíveis/inválidas impedem a partida (falha fechada)
+            builder.Services.AddSingleton(sp => { var o = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value; return IdempotencyKeyring.Load(o.Idempotency.HmacKeyFile, o.Cpf.RequireRestrictedFileModes, o.Cpf.HmacKeyFile); }); // chave própria da idempotência
+            builder.Services.AddSingleton(sp => new AdminIdempotencyStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")));
+            builder.Services.AddHostedService<CpfKeyStartupCheck>(); // chaves ilegíveis/inválidas (CPF e idempotência) impedem a partida (falha fechada)
 
             builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
             builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme).Configure<IOptions<AdminApiOptions>>((j, o) =>
@@ -247,10 +250,16 @@ namespace AccessGateway.Admin.Api
             });
             users.MapGet("/by-username/{username}", async (string username, IAdminIdentityReader svc, ILoggerFactory lf, CancellationToken ct)
                 => Respond(lf, "by-username", await svc.GetByUsernameAsync(username, ct)));
-            users.MapPost("", async (HttpContext http, IIdentityService svc, AdminAuditWriter audit, ILoggerFactory lf, CancellationToken ct) =>
+            users.MapPost("", async (HttpContext http, IIdentityService svc, AdminAuditWriter audit, AdminIdempotencyStore idempotencyStore, IdempotencyKeyring keyring, ILoggerFactory lf, CancellationToken ct) =>
             {
                 var entry = Actor(http, AdminAuditOperation.CreateUser);
                 if (entry is null) return Unidentified();
+
+                // T09.6.11 — Idempotency-Key obrigatório (UUID), único valor; vinculado ao endpoint e ao ator (iss+sub). Nunca registrado em claro.
+                var keyHeader = http.Request.Headers["Idempotency-Key"];
+                if (keyHeader.Count != 1 || keyHeader[0] is not { Length: 36 } keyText || !Guid.TryParseExact(keyText, "D", out var idemKey) || idemKey == Guid.Empty)
+                    return await Rejected(audit, lf, entry, null, "InvalidIdempotencyKey", Problem(400, "invalid-idempotency-key", "Cabeçalho Idempotency-Key ausente ou inválido (UUID obrigatório, um único valor)."));
+
                 CreateUserRequest? body;
                 try
                 {
@@ -263,14 +272,69 @@ namespace AccessGateway.Admin.Api
                 }
 
                 if (body is null) return await Rejected(audit, lf, entry, null, "InvalidRequest", Problem(400, "invalid-request", "Corpo da requisição inválido."));
-                var result = await svc.CreateAsync(new CreateIdentityCommand(body.FullName, body.Username, body.Email, body.Cpf, body.Phone), ct, entry);
+
+                async Task<IResult> Attempted(AdminAuditResult kind, string code, Guid? person, IResult response)
+                {
+                    if (!await audit.RecordAttemptAsync(entry, kind, person, code, CancellationToken.None)) lf.CreateLogger("AdminApi").LogWarning("audit-write-failed result={Result}", kind);
+                    return response;
+                }
+
+                IResult KeyConflict() => Problem(409, "idempotency-key-conflict", "A Idempotency-Key já foi usada com outro conteúdo. Nada foi executado.");
+
+                async Task<IResult> Replay(Guid personId)
+                {
+                    var existing = await svc.GetAsync(personId, ct);
+                    if (!existing.Succeeded) return Problem(503, "unavailable", "Serviço temporariamente indisponível.");
+                    var v = existing.Value;
+                    http.Response.Headers["Idempotent-Replayed"] = "true";
+                    lf.CreateLogger("AdminApi").LogInformation("admin-create result=IdempotentReplay");
+                    return await Attempted(AdminAuditResult.NoChanges, "IdempotentReplay", personId, Results.Created($"/api/admin/users/{v.PersonId}", new CreatedUserResponse(v.PersonId, v.FullName, v.Username, v.Email, v.Phone,
+                        v.Status.ToString(), v.Version, "Unknown",
+                        "Resposta reaproveitada de um cadastro já confirmado com esta Idempotency-Key. Nada foi criado agora; os campos refletem o estado ATUAL da identidade (consulte …/provisioning para a sincronização).", true)));
+                }
+
+                // reenvio já confirmado? (leitura; a decisão definitiva continua sendo do banco, ao reivindicar a chave na transação da criação)
+                var idem = keyring.TryBuild(entry.ActorIssuer, entry.ActorSubject, idemKey, body);
+                if (idem is not null)
+                {
+                    IdempotencyLookup found;
+                    try
+                    {
+                        found = await idempotencyStore.LookupAsync(idem, ct);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        return await Attempted(AdminAuditResult.Failed, "StorageFailure", null, Problem(503, "unavailable", "Serviço temporariamente indisponível. Nada foi gravado."));
+                    }
+
+                    if (found.Status == IdempotencyStatus.DifferentRequest) return await Attempted(AdminAuditResult.Conflict, "IdempotencyKeyConflict", null, KeyConflict());
+                    if (found.Status == IdempotencyStatus.SameRequest) return await Replay(found.PersonId!.Value);
+                }
+
+                var result = await svc.CreateAsync(new CreateIdentityCommand(body.FullName, body.Username, body.Email, body.Cpf, body.Phone), ct, entry, idem);
                 lf.CreateLogger("AdminApi").LogInformation("admin-create result={Result} outcome={Outcome}", result.Succeeded ? "Created" : result.Error, result.Outcome); // sem dado pessoal nem identificador
+                if (result.Error == ApplicationError.IdempotencyKeyConflict) return await Attempted(AdminAuditResult.Conflict, "IdempotencyKeyConflict", null, KeyConflict());
+                if (result.Error == ApplicationError.IdempotentReplay)
+                {
+                    // corrida: outra requisição com a mesma chave confirmou primeiro. Nada foi gravado aqui; devolve o resultado dela.
+                    try
+                    {
+                        var again = idem is null ? default : await idempotencyStore.LookupAsync(idem, ct);
+                        if (again.Status == IdempotencyStatus.SameRequest) return await Replay(again.PersonId!.Value);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                    }
+
+                    return Problem(503, "unavailable", "Serviço temporariamente indisponível.");
+                }
+
                 await RecordOutcomeAsync(audit, lf, entry, null, result, null);
                 if (result.Succeeded)
                 {
                     var v = result.Value;
                     return Results.Created($"/api/admin/users/{v.PersonId}", new CreatedUserResponse(v.PersonId, v.FullName, v.Username, v.Email, v.Phone, v.Status.ToString(), v.Version,
-                        "Pending", "Identidade cadastrada. O provisionamento no diretório está pendente: o usuário ainda não está ativo nem apto a autenticar."));
+                        "Pending", "Identidade cadastrada. O provisionamento no diretório está pendente: o usuário ainda não está ativo nem apto a autenticar.", false));
                 }
 
                 return result.Error switch
@@ -290,7 +354,7 @@ namespace AccessGateway.Admin.Api
                     ApplicationError.StorageFailure => Results.Json(new ProblemDetails
                     {
                         Status = 503, Title = "Resultado do cadastro desconhecido.", Type = "urn:accessgateway:problem:outcome-unknown",
-                        Detail = "O cadastro pode ou não ter sido gravado. Não repita às cegas: consulte por username (GET /api/admin/users/by-username/{username}) para reconciliar.",
+                        Detail = "O cadastro pode ou não ter sido gravado. Repita a requisição com a MESMA Idempotency-Key e o mesmo conteúdo: se foi confirmado, a resposta anterior é reaproveitada; se não, o cadastro é feito uma única vez.",
                         Extensions = { ["outcome"] = "unknown" },
                     }, statusCode: 503, contentType: "application/problem+json"),
                     _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),

@@ -1,3 +1,4 @@
+using AccessGateway.Identity.Persistence;
 using AccessGateway.Identity.Protection;
 
 namespace AccessGateway.Identity.Application.Tests;
@@ -272,5 +273,37 @@ public class ConcurrencyTests
 
         // inexistente continua NotFound
         Assert.Equal(ApplicationError.NotFound, (await lab.Service.ActivateAsync(Guid.NewGuid(), 1)).Error);
+    }
+
+    // ---------- T09.6.11: idempotência no serviço ----------
+
+    [PgFact]
+    public async Task Cadastro_idempotente_reenvio_apos_commit_vira_IdempotentReplay_e_conteudo_diferente_vira_conflito_de_chave()
+    {
+        await using var lab = await Lab.CreateAsync();
+        var idem = new AdminIdempotency(Enumerable.Repeat((byte)1, 32).ToArray(), Enumerable.Repeat((byte)2, 32).ToArray(), Enumerable.Repeat((byte)3, 32).ToArray());
+        var other = new AdminIdempotency(idem.KeyId, Enumerable.Repeat((byte)9, 32).ToArray(), idem.ActorId);
+        var command = Data.Command(username: "idem.servico", cpf: Data.Cpf(5001));
+        var created = await lab.Service.CreateAsync(command, default, null, idem);
+        Assert.True(created.Succeeded);
+        var ops = await lab.ScalarAsync<long>("SELECT count(*) FROM identity.provisioning_operations");
+
+        // reenvio: o username/e-mail/CPF "em uso" é a própria identidade criada, não um conflito
+        var again = await lab.Service.CreateAsync(command, default, null, idem);
+        Assert.Equal(ApplicationError.IdempotentReplay, again.Error);
+        Assert.Equal(ApplicationError.IdempotencyKeyConflict, (await lab.Service.CreateAsync(command, default, null, other)).Error);
+        Assert.Equal(ApplicationError.IdempotencyKeyConflict, (await lab.Service.CreateAsync(Data.Command(username: "idem.outro", cpf: Data.Cpf(5002)), default, null, other)).Error);
+        // sem idempotência o conflito de unicidade continua sendo conflito
+        Assert.Equal(ApplicationError.Conflict, (await lab.Service.CreateAsync(command)).Error);
+        // outra chave com o mesmo conteúdo: conflito de unicidade comum
+        var otherKey = new AdminIdempotency(Enumerable.Repeat((byte)7, 32).ToArray(), idem.Fingerprint, idem.ActorId);
+        Assert.Equal(ApplicationError.Conflict, (await lab.Service.CreateAsync(command, default, null, otherKey)).Error);
+
+        Assert.Equal((1L, 1L, ops), (await lab.ScalarAsync<long>("SELECT count(*) FROM identity.identities"), await lab.ScalarAsync<long>("SELECT count(*) FROM identity.admin_idempotency_keys"),
+            await lab.ScalarAsync<long>("SELECT count(*) FROM identity.provisioning_operations")));
+        // validação rejeitada não consome a chave
+        var fresh = new AdminIdempotency(Enumerable.Repeat((byte)4, 32).ToArray(), Enumerable.Repeat((byte)4, 32).ToArray(), idem.ActorId);
+        Assert.Equal(ApplicationError.Validation, (await lab.Service.CreateAsync(Data.Command(email: "invalido"), default, null, fresh)).Error);
+        Assert.True((await lab.Service.CreateAsync(Data.Command(), default, null, fresh)).Succeeded);
     }
 }

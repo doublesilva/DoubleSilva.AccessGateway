@@ -253,6 +253,8 @@ internal sealed class ApiLab : IAsyncDisposable
         Directory.CreateDirectory(Path.Combine(dir, "cpf"));
         await File.WriteAllTextAsync(Path.Combine(dir, "cpf", "k1.key"), Convert.ToBase64String(encKey));
         await File.WriteAllTextAsync(Path.Combine(dir, "cpf-hmac.key"), Convert.ToBase64String(hmacKey));
+        await File.WriteAllTextAsync(Path.Combine(dir, "idempotency.key"), Convert.ToBase64String(Enumerable.Range(0, 32).Select(n => (byte)(n * 13 + 29)).ToArray())); // chave FICTÍCIA e própria da idempotência
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path.Combine(dir, "idempotency.key"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
         if (!OperatingSystem.IsWindows()) foreach (var p in new[] { Path.Combine(dir, "cpf", "k1.key"), Path.Combine(dir, "cpf-hmac.key") }) File.SetUnixFileMode(p, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         var protector = new CpfProtector(CpfKeyring.Create(new Dictionary<string, byte[]> { ["k1"] = encKey }, "k1", hmacKey));
         var service = new IdentityService(new IdentityStore(owner), protector);
@@ -288,6 +290,7 @@ internal sealed class ApiLab : IAsyncDisposable
         ["AdminApi:RateLimiting:ReadPermitLimit"] = "100000", // os testes funcionais não são limitados; os testes de limite usam valores baixos
         ["AdminApi:RateLimiting:WritePermitLimit"] = "100000",
         ["AdminApi:Cpf:HmacKeyFile"] = Path.Combine(_dir, "cpf-hmac.key"),
+        ["AdminApi:Idempotency:HmacKeyFile"] = Path.Combine(_dir, "idempotency.key"),
     };
 
     public ApiFactory Factory(Dictionary<string, string?>? config = null, Action<IServiceCollection>? services = null) => new(config ?? Config(), services);

@@ -80,7 +80,7 @@ public class ReservationAndDeletionTests
         }
 
         Assert.Equal(
-            ["AddAsync", "FindByUsernameAsync", "FindConflictFieldsAsync", "GetAsync", "SetStatusAsync", "UpdateProfileAsync"],
+            ["AddAsync", "FindByUsernameAsync", "FindConflictFieldsAsync", "GetAsync", "LookupIdempotencyAsync", "SetStatusAsync", "UpdateProfileAsync"],
             typeof(IdentityStore).GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Select(m => m.Name).Order());
         // não há como alterar o username por esta API
         Assert.DoesNotContain(typeof(ProfileChanges).GetProperties(), p => p.Name.Contains("Username", StringComparison.Ordinal));

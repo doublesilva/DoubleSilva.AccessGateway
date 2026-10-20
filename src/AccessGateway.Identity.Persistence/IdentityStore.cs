@@ -69,6 +69,12 @@ public enum StoreError
 
     /// <summary>Transição de status não permitida pelo domínio.</summary>
     InvalidTransition,
+
+    /// <summary>A chave de idempotência já tem resultado confirmado para a MESMA requisição: nada foi gravado, use o resultado anterior.</summary>
+    IdempotencyReplay,
+
+    /// <summary>A chave de idempotência já foi usada com requisição DIFERENTE: nada foi gravado.</summary>
+    IdempotencyKeyConflict,
 }
 
 public sealed class StoreResult<T>
@@ -132,7 +138,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
     private IdentityDbContext NewContext() => IdentityDatabase.CreateContext(dataSource);
 
     /// <summary>Cria a identidade (e a reserva permanente do username) numa única transação. O status inicial é o do domínio (Pendente).</summary>
-    public async Task<StoreResult<StoredIdentity>> AddAsync(HumanIdentity identity, ProtectedCpf cpf, CancellationToken cancellationToken = default, ProvisioningIntent? intent = null, AdminAuditEntry? audit = null)
+    public async Task<StoreResult<StoredIdentity>> AddAsync(HumanIdentity identity, ProtectedCpf cpf, CancellationToken cancellationToken = default, ProvisioningIntent? intent = null, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(cpf);
@@ -151,19 +157,31 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
             CpfHmac = cpf.Hmac.ToArray(),
         };
         db.Identities.Add(record);
-        return await SaveWithIntentAsync(db, record, intent, cancellationToken, audit);
+        return await SaveWithIntentAsync(db, record, intent, cancellationToken, audit, idempotency);
     }
 
     /// <summary>
     /// Grava a mudança e, se houver, a intenção de provisionamento NA MESMA transação PostgreSQL: ou as duas são confirmadas, ou nenhuma.
     /// Qualquer falha (inclusive exceção ao registrar a intenção) desfaz a mudança de identidade.
     /// </summary>
-    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null)
+    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null)
     {
         var changed = db.ChangeTracker.HasChanges(); // edição sem diferença não gera UPDATE (nem nova versão): então também não gera intenção
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         try
         {
+            if (idempotency is not null)
+            {
+                // T09.6.11: reivindica a chave ANTES de gravar a identidade, na mesma transação. Se outra transação com a mesma chave está aberta, esta espera o desfecho
+                // (índice único) e então vê o resultado confirmado: só uma executa a criação. Nada foi gravado se a chave já existe.
+                var existing = await AdminIdempotencyStore.ClaimAsync((NpgsqlTransaction)tx.GetDbTransaction(), idempotency, record.Id, ct);
+                if (existing is { } found)
+                {
+                    await tx.RollbackAsync(ct);
+                    return StoreResult<StoredIdentity>.Fail(found.Status == IdempotencyStatus.SameRequest ? StoreError.IdempotencyReplay : StoreError.IdempotencyKeyConflict);
+                }
+            }
+
             await db.SaveChangesAsync(ct);
             if (intent is not null && changed)
             {
@@ -190,6 +208,10 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
 
         return StoreResult<StoredIdentity>.Ok(ToStored(record));
     }
+
+    /// <summary>Resultado confirmado de uma chave de idempotência (T09.6.11). Falhas de armazenamento propagam como exceção.</summary>
+    public Task<IdempotencyLookup> LookupIdempotencyAsync(AdminIdempotency idempotency, CancellationToken cancellationToken = default)
+        => new AdminIdempotencyStore(dataSource).LookupAsync(idempotency, cancellationToken);
 
     public async Task<StoredIdentity?> GetAsync(Guid personId, CancellationToken cancellationToken = default)
     {

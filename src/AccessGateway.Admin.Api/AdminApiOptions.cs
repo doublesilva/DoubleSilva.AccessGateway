@@ -28,6 +28,14 @@ public sealed class AdminApiOptions
     /// <summary>Limite de frequência (T09.6.10): janela fixa por administrador (<c>iss</c>+<c>sub</c>), em memória, sem fila.</summary>
     public RateLimitOptions RateLimiting { get; set; } = new();
 
+    /// <summary>Chave própria da idempotência do cadastro (T09.6.11): arquivo protegido, distinto das chaves do CPF.</summary>
+    public IdempotencyOptions Idempotency { get; set; } = new();
+
+    public sealed class IdempotencyOptions
+    {
+        public string HmacKeyFile { get; set; } = "";
+    }
+
     public sealed class RateLimitOptions
     {
         /// <summary>Consultas (GET) por janela e por administrador (1–100 000). Padrão 120/min.</summary>
@@ -124,6 +132,10 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
         Db("WriteDatabase", o.WriteDatabase, AdminApiOptions.WriteDatabaseRole);
         if (!string.IsNullOrWhiteSpace(o.Database.PasswordFile) && string.Equals(Path.GetFullPath(o.Database.PasswordFile), Path.GetFullPath(string.IsNullOrWhiteSpace(o.WriteDatabase.PasswordFile) ? "." : o.WriteDatabase.PasswordFile), StringComparison.Ordinal))
             errors.Add("Database e WriteDatabase devem usar arquivos de senha distintos");
+
+        var idem = o.Idempotency;
+        if (string.IsNullOrWhiteSpace(idem.HmacKeyFile) || !File.Exists(idem.HmacKeyFile)) errors.Add("Idempotency:HmacKeyFile ausente ou inexistente");
+        else if (!string.IsNullOrWhiteSpace(o.Cpf.HmacKeyFile) && string.Equals(Path.GetFullPath(idem.HmacKeyFile), Path.GetFullPath(o.Cpf.HmacKeyFile), StringComparison.Ordinal)) errors.Add("Idempotency:HmacKeyFile não pode ser o mesmo arquivo da chave HMAC do CPF");
 
         var rl = o.RateLimiting;
         if (rl.ReadPermitLimit is < 1 or > 100_000) errors.Add("RateLimiting:ReadPermitLimit fora de 1–100000");

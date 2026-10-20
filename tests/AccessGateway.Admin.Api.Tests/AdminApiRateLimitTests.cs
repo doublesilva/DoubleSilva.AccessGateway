@@ -46,6 +46,7 @@ public class AdminApiRateLimitTests(CreateFixture f) : IClassFixture<CreateFixtu
     private static HttpRequestMessage Body(HttpMethod m, string path, object body, string? token)
     {
         var r = new HttpRequestMessage(m, path) { Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") };
+        if (m == HttpMethod.Post && path == "/api/admin/users") r.Headers.TryAddWithoutValidation("Idempotency-Key", Guid.NewGuid().ToString());
         if (token is not null) r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         return r;
     }
@@ -403,7 +404,7 @@ public class AdminApiRateLimitTests(CreateFixture f) : IClassFixture<CreateFixtu
             return Task.FromResult((IdentityResult<IdentityView>)failed.Invoke(null, [ApplicationError.NotFound, StorageOutcome.NotApplicable])!);
         }
 
-        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => Fail();
+        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null) => Fail();
 
         public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => Fail();
 

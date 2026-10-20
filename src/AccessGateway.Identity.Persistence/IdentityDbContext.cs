@@ -43,6 +43,26 @@ internal sealed class UsernameReservation
     public DateTimeOffset ReservedAt { get; set; }
 }
 
+/// <summary>Resultado confirmado de um cadastro idempotente (T09.6.11). Só valores não reversíveis; nenhum dado pessoal.</summary>
+internal sealed class AdminIdempotencyRecord
+{
+    public byte[] KeyId { get; set; } = [];
+
+    public byte[] RequestFingerprint { get; set; } = [];
+
+    public byte[] ActorId { get; set; } = [];
+
+    public Guid PersonId { get; set; }
+
+    public string Operation { get; set; } = "";
+
+    public string State { get; set; } = "";
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset CompletedAt { get; set; }
+}
+
 /// <summary>Evento de auditoria administrativa (T09.6.8). Sem CPF, dados pessoais, corpo da requisição, token nem mensagem de exceção.</summary>
 internal sealed class AdminAuditEventRecord
 {
@@ -111,6 +131,8 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
     public DbSet<ProvisioningOperationRecord> ProvisioningOperations => Set<ProvisioningOperationRecord>();
     public DbSet<AdminAuditEventRecord> AdminAuditEvents => Set<AdminAuditEventRecord>();
 
+    public DbSet<AdminIdempotencyRecord> AdminIdempotencyKeys => Set<AdminIdempotencyRecord>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(Schema);
@@ -174,6 +196,30 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.HasIndex(x => new { x.PersonId, x.OccurredAt }).HasDatabaseName("ix_admin_audit_person_time");
             e.HasIndex(x => new { x.ActorIssuer, x.ActorSubject, x.OccurredAt }).HasDatabaseName("ix_admin_audit_actor_time");
             e.HasIndex(x => x.CorrelationId).HasDatabaseName("ix_admin_audit_correlation");
+        });
+
+        modelBuilder.Entity<AdminIdempotencyRecord>(e =>
+        {
+            e.ToTable("admin_idempotency_keys", t =>
+            {
+                t.HasCheckConstraint("ck_admin_idem_key_id", "octet_length(key_id) = 32");
+                t.HasCheckConstraint("ck_admin_idem_fingerprint", "octet_length(request_fingerprint) = 32");
+                t.HasCheckConstraint("ck_admin_idem_actor", "octet_length(actor_id) = 32");
+                t.HasCheckConstraint("ck_admin_idem_operation", "operation IN ('CreateUser')");
+                t.HasCheckConstraint("ck_admin_idem_state", "state IN ('Completed')");
+            });
+            e.HasKey(x => x.KeyId).HasName("pk_admin_idempotency_keys");
+            e.Property(x => x.KeyId).HasColumnName("key_id");
+            e.Property(x => x.RequestFingerprint).HasColumnName("request_fingerprint").IsRequired();
+            e.Property(x => x.ActorId).HasColumnName("actor_id").IsRequired();
+            e.Property(x => x.PersonId).HasColumnName("person_id").IsRequired();
+            e.Property(x => x.Operation).HasColumnName("operation").HasMaxLength(16).IsRequired();
+            e.Property(x => x.State).HasColumnName("state").HasMaxLength(16).IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
+            e.Property(x => x.CompletedAt).HasColumnName("completed_at").HasDefaultValueSql("now()");
+            e.HasIndex(x => x.PersonId).IsUnique().HasDatabaseName("ux_admin_idem_person_id");
+            e.HasIndex(x => x.ActorId).HasDatabaseName("ix_admin_idem_actor");
+            e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_admin_idem_identity");
         });
 
         modelBuilder.Entity<UsernameReservation>(e =>

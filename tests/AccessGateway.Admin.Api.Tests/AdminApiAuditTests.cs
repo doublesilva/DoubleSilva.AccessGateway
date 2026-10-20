@@ -59,6 +59,7 @@ public class AdminApiAuditTests(CreateFixture f) : IClassFixture<CreateFixture>
     private static HttpRequestMessage Mutate(HttpMethod m, string path, object body, string? token)
     {
         var r = new HttpRequestMessage(m, path) { Content = new StringContent(J(body), System.Text.Encoding.UTF8, "application/json") };
+        if (m == HttpMethod.Post && path == "/api/admin/users") r.Headers.TryAddWithoutValidation("Idempotency-Key", Guid.NewGuid().ToString());
         if (token is not null) r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         return r;
     }
@@ -149,7 +150,9 @@ public class AdminApiAuditTests(CreateFixture f) : IClassFixture<CreateFixture>
         var (_, _, rVersion) = await Do(Put(id, new { fullName = "Nome Valido Silva" }));
         var (_, _, rBadId) = await Do(Mutate(HttpMethod.Put, "/api/admin/users/nao-e-guid", new { expectedVersion = 1 }, f.AdminToken));
         var (_, _, rStatusBody) = await Do(Status(id, "disable", new { expectedVersion = 1, status = "Active" }));
-        var (_, _, rJson) = await Do(new HttpRequestMessage(HttpMethod.Post, "/api/admin/users") { Headers = { Authorization = new("Bearer", f.AdminToken) }, Content = new StringContent("{ilegivel", System.Text.Encoding.UTF8, "application/json") });
+        var badJson = new HttpRequestMessage(HttpMethod.Post, "/api/admin/users") { Headers = { Authorization = new("Bearer", f.AdminToken) }, Content = new StringContent("{ilegivel", System.Text.Encoding.UTF8, "application/json") };
+        badJson.Headers.TryAddWithoutValidation("Idempotency-Key", Guid.NewGuid().ToString());
+        var (_, _, rJson) = await Do(badJson);
         foreach (var (res, op, person, code) in new (HttpResponseMessage, string, Guid?, string)[]
                  {
                      (rDomain, "CreateUser", null, "Validation"), (rForbidden, "UpdateUser", id, "ForbiddenField"), (rVersion, "UpdateUser", id, "InvalidVersion"),
@@ -468,7 +471,7 @@ public class AdminApiAuditTests(CreateFixture f) : IClassFixture<CreateFixture>
             return Task.FromResult((IdentityResult<IdentityView>)failed.Invoke(null, [ApplicationError.StorageFailure, StorageOutcome.Unknown])!);
         }
 
-        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => Unknown();
+        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null) => Unknown();
 
         public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => Unknown();
 
