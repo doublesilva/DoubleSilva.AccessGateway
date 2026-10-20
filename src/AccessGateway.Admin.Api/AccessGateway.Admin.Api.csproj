@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
-  <!-- T09.6.1: API administrativa SOMENTE DE CONSULTA de identidades humanas. Referencia Application (IIdentityService) e Persistence; NÃO referencia o
+  <!-- T09.6.1: API administrativa SOMENTE DE CONSULTA de identidades humanas. T09.6.2: referencia SOMENTE Persistence (leitor administrativo sobre a visão sem CPF, papel agw_api_ro); NÃO referencia Application nem injeta componentes de CPF; NÃO referencia o
        provisionamento, o LLDAP nem o worker. Requer ICU (domínio de identidade). -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -17,7 +17,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\AccessGateway.Identity.Application\AccessGateway.Identity.Application.csproj" />
     <ProjectReference Include="..\AccessGateway.Identity.Persistence\AccessGateway.Identity.Persistence.csproj" />
   </ItemGroup>
 

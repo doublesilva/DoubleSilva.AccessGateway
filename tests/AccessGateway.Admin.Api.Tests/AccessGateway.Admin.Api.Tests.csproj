@@ -22,6 +22,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AccessGateway.Admin.Api\AccessGateway.Admin.Api.csproj" />
+    <!-- só para SEMEAR dados como dono; a API não referencia Application nem Protection -->
+    <ProjectReference Include="..\..\src\AccessGateway.Identity.Application\AccessGateway.Identity.Application.csproj" />
   </ItemGroup>
 
 </Project>

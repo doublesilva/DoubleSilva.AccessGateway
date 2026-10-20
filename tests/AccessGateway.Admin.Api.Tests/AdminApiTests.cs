@@ -85,6 +85,19 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
     }
 
     [LabFact]
+    public async Task Telefone_e_opcional_e_a_resposta_mantem_os_mesmos_sete_campos()
+    {
+        var (status, body, _) = await Call($"/api/admin/users/{f.Lab.PersonIdNoPhone}", f.AdminToken);
+        Assert.Equal(HttpStatusCode.OK, status);
+        var j = JsonDocument.Parse(body).RootElement;
+        Assert.Equal(JsonValueKind.Null, j.GetProperty("phone").ValueKind);
+        Assert.Equal(7, j.EnumerateObject().Count());
+        Assert.Equal("joao.semfone", j.GetProperty("username").GetString());
+        Assert.DoesNotContain("11144477735", body);
+        Assert.Equal(f.Lab.PersonIdNoPhone, JsonDocument.Parse((await Call("/api/admin/users/by-username/joao.semfone", f.AdminToken)).Body).RootElement.GetProperty("personId").GetGuid());
+    }
+
+    [LabFact]
     public async Task Inexistente_vira_404_e_entrada_invalida_vira_400_em_problem_json_sem_detalhes()
     {
         foreach (var (path, expected) in new[]
@@ -112,8 +125,8 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
             Assert.True((int)status is 404 or 405, $"{m} devolveu {(int)status}");
         }
 
-        Assert.Equal(1, await Scalar("SELECT version FROM identity.identities"));
-        Assert.Equal(0, await Scalar("SELECT count(*) FROM identity.provisioning_operations WHERE sequence > 1"));
+        Assert.Equal(2, await Scalar("SELECT count(*) FROM identity.identities WHERE version = 1"));
+        Assert.Equal(2, await Scalar("SELECT count(*) FROM identity.provisioning_operations")); // só as duas intenções da semeadura
     }
 
     // ---------- autenticação ----------
@@ -266,6 +279,7 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
             ["grupo home-admin"] = c => c["AdminApi:Authorization:AdminGroup"] = "home-admin",
             ["grupo vazio"] = c => c["AdminApi:Authorization:AdminGroup"] = "",
             ["usuario do banco postgres"] = c => c["AdminApi:Database:Username"] = "postgres",
+            ["usuario agw_api (escrita)"] = c => c["AdminApi:Database:Username"] = "agw_api",
             ["usuario do worker"] = c => c["AdminApi:Database:Username"] = "agw_worker",
             ["sem arquivo de senha"] = c => c["AdminApi:Database:PasswordFile"] = "/nao/existe.pw",
             ["sem banco"] = c => c.Remove("AdminApi:Database:Name"),
@@ -284,39 +298,61 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
     // ---------- PostgreSQL ----------
 
     [LabFact]
-    public async Task A_API_conecta_apenas_como_agw_api_e_o_papel_nao_tem_poder_de_esquema_gatilho_ou_credenciais()
+    public async Task A_API_conecta_apenas_como_agw_api_ro_que_so_le_a_visao_administrativa()
     {
         await Call(ById, f.AdminToken); // garante uma conexão da API aberta
-        Assert.Equal(["agw_api"], await Strings($"SELECT DISTINCT usename FROM pg_stat_activity WHERE application_name = 'agw-admin-api' AND datname = '{f.Lab.DatabaseName}'"));
+        Assert.Equal(["agw_api_ro"], await Strings($"SELECT DISTINCT usename FROM pg_stat_activity WHERE application_name = 'agw-admin-api' AND datname = '{f.Lab.DatabaseName}'"));
 
-        await using var ds = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(f.Lab.AdminConnection) { Username = "agw_api", Password = LabEnv.RolePassword }.ConnectionString);
+        await using var ds = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(f.Lab.AdminConnection) { Username = "agw_api_ro", Password = LabEnv.RolePassword }.ConnectionString);
+        await using (var ok = ds.CreateCommand("SELECT count(*) FROM identity.identities_for_admin_read")) Assert.Equal(2L, await ok.ExecuteScalarAsync()); // a única leitura permitida
         foreach (var sql in new[]
                  {
-                     "CREATE TABLE identity.intruso (id int)",
-                     "ALTER TABLE identity.identities DISABLE TRIGGER ALL",
-                     "DROP TABLE identity.identities",
-                     "DELETE FROM identity.identities",
-                     "UPDATE identity.provisioning_operations SET state = 'Failed'",
-                     "CREATE ROLE intruso",
-                     "SET ROLE agw_worker",
+                     "SELECT * FROM identity.identities", // CPF cifrado e HMAC vivem aqui
+                     "SELECT cpf_hmac FROM identity.identities",
+                     "SELECT id FROM identity.identities",
+                     "SELECT * FROM identity.provisioning_operations",
+                     "SELECT * FROM identity.username_reservations",
                      "SELECT * FROM identity.identities_for_directory",
+                     "INSERT INTO identity.identities (id) VALUES (gen_random_uuid())",
+                     "UPDATE identity.identities SET full_name = 'x'",
+                     "DELETE FROM identity.identities",
+                     "TRUNCATE identity.identities",
+                     "INSERT INTO identity.provisioning_operations (operation_id) VALUES (gen_random_uuid())",
+                     "UPDATE identity.provisioning_operations SET state = 'Failed'",
+                     "DELETE FROM identity.provisioning_operations",
+                     "UPDATE identity.identities_for_admin_read SET full_name = 'x'",
+                     "SELECT nextval('identity.provisioning_operations_sequence_seq')",
+                     "CREATE TABLE identity.intruso (id int)",
+                     "CREATE VIEW identity.intruso AS SELECT 1",
+                     "ALTER TABLE identity.identities DISABLE TRIGGER ALL",
+                     "DROP VIEW identity.identities_for_admin_read",
+                     "CREATE ROLE intruso",
+                     "SET ROLE agw_api",
+                     "SET ROLE agw_worker",
                      "SELECT 1 FROM pg_authid",
                  })
         {
             await using var cmd = ds.CreateCommand(sql);
             var e = await Assert.ThrowsAsync<PostgresException>(() => cmd.ExecuteNonQueryAsync());
-            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, e.SqlState);
+            Assert.True(e.SqlState == PostgresErrorCodes.InsufficientPrivilege, $"'{sql}' devolveu {e.SqlState}");
         }
 
-        Assert.Equal("false", (await Strings("SELECT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)::text FROM pg_roles WHERE rolname = 'agw_api'")).Single());
-        Assert.Equal(0, await Scalar("SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = 'agw_api'"));
+        await using (var col = ds.CreateCommand("SELECT cpf_hmac FROM identity.identities_for_admin_read"))
+            Assert.Equal(PostgresErrorCodes.UndefinedColumn, (await Assert.ThrowsAsync<PostgresException>(() => col.ExecuteNonQueryAsync())).SqlState); // a visão nem tem a coluna
+
+        Assert.Equal("false", (await Strings("SELECT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit)::text FROM pg_roles WHERE rolname = 'agw_api_ro'")).Single());
+        Assert.Equal(0, await Scalar("SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid IN (m.member, m.roleid) WHERE r.rolname = 'agw_api_ro'")); // sem herança de/para nenhum papel
+        Assert.Equal("false", (await Strings("SELECT (pg_has_role('agw_api_ro', 'agw_api', 'USAGE') OR pg_has_role('agw_api_ro', 'agw_worker', 'USAGE') OR pg_has_role('agw_api_ro', 'agw_monitor', 'USAGE'))::text")).Single());
+        Assert.Equal(["identity.identities_for_admin_read"], await Strings("SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'identity' AND c.relkind IN ('r','v','S') AND has_table_privilege('agw_api_ro', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR (n.nspname = 'identity' AND c.relkind IN ('r','v','S') AND has_any_column_privilege('agw_api_ro', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES'))")); // o único objeto com algum privilégio
+        Assert.Equal(["SELECT"], await Strings("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee = 'agw_api_ro'"));
+        Assert.Equal("false", (await Strings("SELECT (has_schema_privilege('agw_api_ro', 'identity', 'CREATE') OR has_schema_privilege('agw_api_ro', 'public', 'CREATE') OR has_database_privilege('agw_api_ro', current_database(), 'CREATE'))::text")).Single());
     }
 
     [Fact]
-    public void A_API_nao_referencia_provisionamento_LLDAP_worker_nem_protecao_de_chaves_em_uso()
+    public void A_API_nao_referencia_aplicacao_protecao_de_CPF_provisionamento_LLDAP_nem_worker()
     {
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Lldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(refs, n => n.Contains("Lldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase) || n.EndsWith("Identity.Application", StringComparison.Ordinal) || n.Contains("Protection", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

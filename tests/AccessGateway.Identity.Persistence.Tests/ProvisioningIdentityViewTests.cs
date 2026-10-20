@@ -16,7 +16,9 @@ public class ProvisioningIdentityViewTests
         return list;
     }
 
-    private static string PreviousMigration() => IdentityDatabase.MigrationNames()[^2];
+    private static string PreviousMigration() { var all = IdentityDatabase.MigrationNames().ToList(); return all[all.FindIndex(n => n.EndsWith("_" + ViewMigration, StringComparison.Ordinal)) - 1]; }
+
+    private static string ThisMigration() => IdentityDatabase.MigrationNames().Single(n => n.EndsWith("_" + ViewMigration, StringComparison.Ordinal));
 
     [PgFact]
     public async Task A_visao_tem_somente_o_perfil_e_a_versao_e_nenhuma_coluna_de_cpf()
@@ -67,7 +69,7 @@ public class ProvisioningIdentityViewTests
         var funcsBefore = await Names(db, "SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='identity' ORDER BY 1");
         var triggersBefore = await db.ScalarAsync<long>("SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal");
 
-        await IdentityDatabase.MigrateAsync(db.DataSource);
+        await IdentityDatabase.MigrateToAsync(db.DataSource, ThisMigration());
 
         var after = await Names(db, "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' ORDER BY 1");
         Assert.Equal(["identities_for_directory:v"], after.Except(before)); // um objeto novo: a visão (e seu tipo, não listado em pg_class)

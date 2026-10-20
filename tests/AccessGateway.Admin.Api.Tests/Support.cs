@@ -187,7 +187,7 @@ internal sealed class ApiFactory : WebApplicationFactory<AdminApiMarker>
     }
 }
 
-/// <summary>Banco novo (migrado) com a identidade de teste semeada pelo DONO e as credenciais da API (agw_api) em arquivo protegido.</summary>
+/// <summary>Banco novo (migrado) com a identidade de teste semeada pelo DONO e as credenciais da API (agw_api_ro) em arquivo protegido.</summary>
 internal sealed class ApiLab : IAsyncDisposable
 {
     private readonly string _admin;
@@ -206,11 +206,13 @@ internal sealed class ApiLab : IAsyncDisposable
 
     public Guid PersonId { get; }
 
+    public Guid PersonIdNoPhone { get; private set; }
+
     public string Host { get; private init; } = "";
 
     public string DatabaseName => _name;
 
-    public string PasswordFile => Path.Combine(_dir, "agw_api.pw");
+    public string PasswordFile => Path.Combine(_dir, "agw_api_ro.pw");
 
     public string AdminConnection => new NpgsqlConnectionStringBuilder(_admin) { Database = _name }.ConnectionString;
 
@@ -224,16 +226,18 @@ internal sealed class ApiLab : IAsyncDisposable
         var owner = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(admin) { Database = name }.ConnectionString);
         await IdentityDatabase.MigrateAsync(owner);
         await Exec(new NpgsqlConnectionStringBuilder(admin) { Database = name }.ConnectionString, ReadSql("identity-roles.sql"));
-        await Exec(admin, $"ALTER ROLE agw_api LOGIN PASSWORD '{LabEnv.RolePassword}'"); // papéis são globais no cluster: a senha é do laboratório descartável
+        await Exec(admin, $"ALTER ROLE agw_api_ro LOGIN PASSWORD '{LabEnv.RolePassword}'"); // papéis são globais no cluster: a senha é do laboratório descartável
         var dir = Directory.CreateTempSubdirectory("adminapi").FullName;
-        await File.WriteAllTextAsync(Path.Combine(dir, "agw_api.pw"), LabEnv.RolePassword);
+        await File.WriteAllTextAsync(Path.Combine(dir, "agw_api_ro.pw"), LabEnv.RolePassword);
 
         var keys = new Dictionary<string, byte[]> { ["k1"] = Enumerable.Range(0, 32).Select(n => (byte)(n * 5 + 7)).ToArray() };
         var service = new IdentityService(new IdentityStore(owner), new CpfProtector(CpfKeyring.Create(keys, "k1", Enumerable.Range(0, 32).Select(n => (byte)(n * 11 + 3)).ToArray())));
         var created = await service.CreateAsync(new CreateIdentityCommand("Maria de Souza Ficticia", "maria.souza", "maria.souza@example.test", SeededCpf, "(51) 99999-0001"));
         if (!created.Succeeded) throw new InvalidOperationException($"semeadura falhou: {created.Error}");
+        var second = await service.CreateAsync(new CreateIdentityCommand("Joao Sem Telefone", "joao.semfone", "joao.semfone@example.test", "11144477735", null));
+        if (!second.Succeeded) throw new InvalidOperationException($"semeadura falhou: {second.Error}");
         await owner.DisposeAsync();
-        return new ApiLab(admin, name, dir, created.Value.PersonId) { Host = host };
+        return new ApiLab(admin, name, dir, created.Value.PersonId) { Host = host, PersonIdNoPhone = second.Value.PersonId };
     }
 
     public Dictionary<string, string?> Config(string? host = null, int? port = null, string? username = null) => new()
@@ -246,7 +250,7 @@ internal sealed class ApiLab : IAsyncDisposable
         ["AdminApi:Database:Host"] = host ?? Host,
         ["AdminApi:Database:Port"] = (port ?? 5432).ToString(),
         ["AdminApi:Database:Name"] = _name,
-        ["AdminApi:Database:Username"] = username ?? "agw_api",
+        ["AdminApi:Database:Username"] = username ?? "agw_api_ro",
         ["AdminApi:Database:PasswordFile"] = PasswordFile,
         ["AdminApi:Database:SslMode"] = "Disable", // PostgreSQL descartável da rede interna (sem TLS)
     };

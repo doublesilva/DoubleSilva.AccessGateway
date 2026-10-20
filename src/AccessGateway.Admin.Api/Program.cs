@@ -1,9 +1,6 @@
 using System.Net.Mime;
 using AccessGateway.Admin.Api;
-using AccessGateway.Identity;
-using AccessGateway.Identity.Application;
 using AccessGateway.Identity.Persistence;
-using AccessGateway.Identity.Protection;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 
 using Microsoft.AspNetCore.Mvc;
@@ -23,15 +20,6 @@ namespace AccessGateway.Admin.Api
     /// <summary>Resposta de consulta: nenhum dado de CPF (nem cifra, HMAC ou chave).</summary>
     public sealed record AdminUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion);
 
-    /// <summary>A API só lê: o protetor existe apenas para satisfazer o construtor do serviço e RECUSA qualquer uso (a API não tem chaves de CPF).</summary>
-    internal sealed class NoCpfProtector : ICpfProtector
-    {
-        public string ActiveKeyId => throw new InvalidOperationException("A API administrativa de consulta não manipula CPF.");
-
-        public ProtectedCpfValue Protect(Cpf cpf, Guid personId) => throw new InvalidOperationException("A API administrativa de consulta não manipula CPF.");
-
-        public byte[] ComputeUniquenessId(Cpf cpf) => throw new InvalidOperationException("A API administrativa de consulta não manipula CPF.");
-    }
 
     /// <summary>Marcador do assembly (ponto de apoio para testes em processo).</summary>
     public sealed class AdminApiMarker;
@@ -49,7 +37,7 @@ namespace AccessGateway.Admin.Api
             builder.Services.AddOptions<AdminApiOptions>().Bind(builder.Configuration.GetSection(AdminApiOptions.Section)).ValidateOnStart();
 
             builder.Services.AddSingleton(sp => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.Database));
-            builder.Services.AddSingleton<IIdentityService>(sp => new IdentityService(new IdentityStore(sp.GetRequiredService<NpgsqlDataSource>()), new NoCpfProtector()));
+            builder.Services.AddSingleton<IAdminIdentityReader>(sp => new AdminIdentityReader(sp.GetRequiredService<NpgsqlDataSource>())); // leitura pela visão sem CPF; nenhum componente de CPF é registrado
 
             builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
             builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme).Configure<IOptions<AdminApiOptions>>((j, o) =>
@@ -127,30 +115,30 @@ namespace AccessGateway.Admin.Api
             }).AllowAnonymous();
 
             var users = app.MapGroup("/api/admin/users").RequireAuthorization(AdminApiPolicies.Admin);
-            users.MapGet("/{id}", async (string id, IIdentityService svc, ILoggerFactory lf, HttpContext http, CancellationToken ct) =>
+            users.MapGet("/{id}", async (string id, IAdminIdentityReader svc, ILoggerFactory lf, HttpContext http, CancellationToken ct) =>
             {
                 if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return Problem(400, "invalid-id", "Identificador inválido.");
-                return Respond(lf, "by-id", await svc.GetAsync(personId, ct));
+                return Respond(lf, "by-id", await svc.GetByIdAsync(personId, ct));
             });
-            users.MapGet("/by-username/{username}", async (string username, IIdentityService svc, ILoggerFactory lf, CancellationToken ct)
+            users.MapGet("/by-username/{username}", async (string username, IAdminIdentityReader svc, ILoggerFactory lf, CancellationToken ct)
                 => Respond(lf, "by-username", await svc.GetByUsernameAsync(username, ct)));
             return app;
         }
 
-        private static IResult Respond(ILoggerFactory lf, string kind, IdentityResult<IdentityView> r)
+        private static IResult Respond(ILoggerFactory lf, string kind, AdminReadResult r)
         {
-            lf.CreateLogger("AdminApi").LogInformation("admin-lookup kind={Kind} result={Result}", kind, r.Succeeded ? "found" : r.Error); // sem identificador nem dado pessoal
-            if (r.Succeeded)
+            lf.CreateLogger("AdminApi").LogInformation("admin-lookup kind={Kind} result={Result}", kind, r.Outcome); // sem identificador nem dado pessoal
+            if (r.Outcome == AdminReadOutcome.Found)
             {
-                var v = r.Value;
+                var v = r.Identity!;
                 return Results.Json(new AdminUserResponse(v.PersonId, v.FullName, v.Username, v.Email, v.Phone, v.Status.ToString(), v.Version));
             }
 
-            return r.Error switch
+            return r.Outcome switch
             {
-                ApplicationError.Validation => Problem(400, "invalid-request", "Requisição inválida."),
-                ApplicationError.NotFound => Problem(404, "not-found", "Identidade não encontrada."),
-                _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."), // StorageFailure e qualquer outro erro: nada de detalhe
+                AdminReadOutcome.Invalid => Problem(400, "invalid-request", "Requisição inválida."),
+                AdminReadOutcome.NotFound => Problem(404, "not-found", "Identidade não encontrada."),
+                _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."), // falha de armazenamento: nada de detalhe
             };
         }
 

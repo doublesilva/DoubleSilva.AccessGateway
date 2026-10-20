@@ -46,3 +46,14 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA identity FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA identity REVOKE ALL ON TABLES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA identity REVOKE ALL ON SEQUENCES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA identity REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+
+-- ===== T09.6.2 — leitura administrativa segregada =====
+--   agw_api_ro   consulta administrativa (API GET): SELECT SOMENTE na visão identity.identities_for_admin_read (migration AdminReadView). Sem CPF, sem tabela
+--                identities, sem outbox, sem escrita, sem DDL, sem herdar de agw_api/agw_worker. Mesmas regras de criação: NOLOGIN, senha definida pelo operador.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'agw_api_ro') THEN CREATE ROLE agw_api_ro NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT; END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO agw_api_ro', current_database());
+END $$;
+GRANT USAGE ON SCHEMA identity TO agw_api_ro;
+GRANT SELECT ON identity.identities_for_admin_read TO agw_api_ro;

@@ -7,8 +7,8 @@ public sealed class AdminApiOptions
 {
     public const string Section = "AdminApi";
 
-    /// <summary>Papel do banco da API (único aceito).</summary>
-    public const string RequiredDatabaseRole = "agw_api";
+    /// <summary>Papel do banco da API de consulta (único aceito): leitura apenas, sem CPF (T09.6.2).</summary>
+    public const string RequiredDatabaseRole = "agw_api_ro";
 
     public TokenOptions Authentication { get; set; } = new();
 

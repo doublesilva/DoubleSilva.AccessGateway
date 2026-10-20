@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# T09.6.1 — API administrativa de consulta: testes em processo contra PostgreSQL 17 (papel agw_api) e Authelia 4.39.28 (OIDC, fluxo authorization code + PKCE) DESCARTÁVEIS.
+# T09.6.2 (sobre a T09.6.1) — API administrativa de consulta com leitura segregada (agw_api_ro): testes em processo contra PostgreSQL 17 (papel agw_api_ro) e Authelia 4.39.28 (OIDC, fluxo authorization code + PKCE) DESCARTÁVEIS.
 # Rede Docker interna sem saída, segredos por ARQUIVO, só dados fictícios. Não acessa o Home Server, a produção, o LLDAP real, o Authelia real nem o PostgreSQL do Saldo360.
 #   1 build com -warnaserror (API e testes); 2 laboratório; 3 xUnit da API (0 ignorados); 4 segredos nos logs/inspect e arquivos protegidos intocados
 set -Eeuo pipefail
@@ -11,7 +11,7 @@ HOST_REPO=$(pwd -W 2>/dev/null || pwd)
 SDK=mcr.microsoft.com/dotnet/sdk:10.0
 PG=postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24   # postgres:17-alpine
 ID="agwapi-$$"
-OUT=.tmp/t09.6.1; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
+OUT=.tmp/t09.6.2; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
 PASS=0; FAIL=0
 ok() { printf '[PASS] %s\n' "$1" | tee -a "$OUT/run.log"; PASS=$((PASS + 1)); }
 bad() { printf '[FAIL] %s\n' "$1" | tee -a "$OUT/run.log"; FAIL=$((FAIL + 1)); }
@@ -36,9 +36,9 @@ docker run --rm -v "$ID-data:/d" --entrypoint sh "$SDK" -c 'chmod 777 /d'
 
 echo "== 1. build"
 docker run --rm -v "$HOST_REPO:/repo:ro" -v "$ID-work:/w" "$SDK" sh -c '
-  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Admin.Api tests/AccessGateway.Admin.Api.Tests scripts/sql | tar xf - -C /w &&
-  cd /w && dotnet build tests/AccessGateway.Admin.Api.Tests -c Release --nologo -v q -warnaserror' > "$OUT/build.log" 2>&1 \
-  && ok "build com -warnaserror (API administrativa e testes)" || { bad "build"; tail -15 "$OUT/build.log"; exit 1; }
+  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Identity.Provisioning src/AccessGateway.Admin.Api tests/AccessGateway.Admin.Api.Tests tests/AccessGateway.Identity.Persistence.Tests tests/AccessGateway.Identity.Application.Tests scripts/sql | tar xf - -C /w &&
+  cd /w && for t in AccessGateway.Admin.Api.Tests AccessGateway.Identity.Persistence.Tests AccessGateway.Identity.Application.Tests; do dotnet build tests/$t -c Release --nologo -v q -warnaserror || exit 1; done' > "$OUT/build.log" 2>&1 \
+  && ok "build com -warnaserror (API, testes da API e afetados)" || { bad "build"; tail -15 "$OUT/build.log"; exit 1; }
 
 echo "== 2. laboratório"
 docker run -d --name "$ID-pg" --network "$ID" --tmpfs /var/lib/postgresql/data -v "$ID-sec:/s:ro" -e POSTGRES_PASSWORD_FILE=/s/pg.pw "$PG" -c fsync=off > /dev/null
@@ -138,15 +138,23 @@ for c in pg authelia; do [ "$(docker inspect -f '{{json .HostConfig.PortBindings
 ok "nenhuma porta publicada"
 
 echo "== 3. xUnit da API administrativa"
-T=AccessGateway.Admin.Api.Tests
-docker run --rm --network "$ID" -v "$ID-work:/w" -v "$ID-sec:/secrets:ro" \
-  -e AUTHELIA_URL=http://authelia:9091 -e LAB_JWKS_KEY_FILE=/secrets/jwks.key -e LAB_GATEWAY_ADMIN_PW="$ADMIN_USER_PW" -e LAB_FAMILY_OWNER_PW="$OWNER_PW" \
-  -e IDENTITY_PG_HOST="$ID-pg" -e IDENTITY_PG_PASSWORD_FILE=/secrets/pg.pw \
-  "$SDK" dotnet vstest "/w/tests/$T/bin/Release/net10.0/$T.dll" --logger:"console;verbosity=normal" > "$OUT/tests-$T.log" 2>&1 || true
-echo "-- $T: $(grep -E 'Total tests|Passed:|Failed:|Skipped:' "$OUT/tests-$T.log" | tr -s ' ' | paste -sd' ' -)" | tee -a "$OUT/run.log"
-if grep -qE "^\s+Failed " "$OUT/tests-$T.log"; then bad "$T com falha"; grep -E "^\s+Failed " -A10 "$OUT/tests-$T.log" | head -80; else ok "$T sem falhas"; fi
-grep -qE "^\s+Skipped " "$OUT/tests-$T.log" && bad "$T tem testes ignorados (o laboratório não foi usado)" || ok "$T sem testes ignorados"
-grep -qE "Passed: +(1[0-9]|[2-9][0-9])" "$OUT/tests-$T.log" && ok "pelo menos 10 testes executados" || bad "poucos testes executados"
+# (projeto, filtro): API completa; persistência completa (visão/migration/leitor); só a classe de papéis do Application (script de privilégios alterado). Sem suíte geral.
+run_tests() {
+  local T=$1 FILTER=${2:-}
+  local args=(--logger:"console;verbosity=normal"); [ -z "$FILTER" ] || args+=(--TestCaseFilter:"$FILTER")
+  docker run --rm --network "$ID" -v "$ID-work:/w" -v "$ID-sec:/secrets:ro" \
+    -e AUTHELIA_URL=http://authelia:9091 -e LAB_JWKS_KEY_FILE=/secrets/jwks.key -e LAB_GATEWAY_ADMIN_PW="$ADMIN_USER_PW" -e LAB_FAMILY_OWNER_PW="$OWNER_PW" \
+    -e IDENTITY_PG_HOST="$ID-pg" -e IDENTITY_PG_PASSWORD_FILE=/secrets/pg.pw \
+    "$SDK" dotnet vstest "/w/tests/$T/bin/Release/net10.0/$T.dll" "${args[@]}" > "$OUT/tests-$T.log" 2>&1 || true
+  echo "-- $T: $(grep -E 'Total tests|Passed:|Failed:|Skipped:' "$OUT/tests-$T.log" | tr -s ' ' | paste -sd' ' -)" | tee -a "$OUT/run.log"
+  if grep -qE "^\s+Failed " "$OUT/tests-$T.log"; then bad "$T com falha"; grep -E "^\s+Failed " -A10 "$OUT/tests-$T.log" | head -80; else ok "$T sem falhas"; fi
+  if grep -qE "^\s+Skipped " "$OUT/tests-$T.log"; then bad "$T tem testes ignorados (o laboratório não foi usado)"; else ok "$T sem testes ignorados"; fi
+  if grep -qE "Passed: +[1-9]" "$OUT/tests-$T.log"; then ok "$T executou testes"; else bad "$T não executou testes"; fi
+}
+run_tests AccessGateway.Admin.Api.Tests
+grep -qE "Passed: +(1[0-9]|[2-9][0-9])" "$OUT/tests-AccessGateway.Admin.Api.Tests.log" && ok "pelo menos 10 testes da API executados" || bad "poucos testes da API executados"
+run_tests AccessGateway.Identity.Persistence.Tests
+run_tests AccessGateway.Identity.Application.Tests "FullyQualifiedName~RolePrivilegeTests"
 docker exec "$ID-pg" psql -U postgres -Atc "SELECT count(*) FROM pg_database WHERE datname ~ '^adminapi_'" | grep -qx 0 && ok "bases de teste removidas ao final" || bad "bases de teste restantes"
 
 echo "== 4. segredos e proteção"
@@ -162,6 +170,6 @@ done < <( { printf '%s\n%s\n' "$ADMIN_USER_PW" "$OWNER_PW"; docker run --rm -v "
 [ "$LEAK" = 0 ] && [ "$N" -gt 0 ] && ok "$N segredos de laboratório: nenhum nos logs (Authelia, PostgreSQL, testes, build) nem no docker inspect" || bad "segredos vazaram ($LEAK) ou não havia segredos ($N)"
 grep -q "52998224725" "$OUT"/tests-*.log "$OUT"/authelia.log "$OUT"/pg.log && bad "CPF de teste na saída" || ok "nenhum CPF na saída dos testes, do Authelia nem do PostgreSQL"
 [ "$SALDO_BEFORE" = "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' saldo360-postgres 2> /dev/null || echo ausente)" ] && ok "PostgreSQL do Saldo360 intacto (outro contêiner, outra rede)" || bad "Saldo360 mudou"
-[ -z "$(git status --porcelain -- compose.yml compose.lldap.yml authelia caddy lldap scripts src/AccessGateway.Lldap src/AccessGateway.Identity.Worker src/AccessGateway.Identity.Provisioning src/AccessGateway.Identity.Provisioning.Lldap)" ] && ok "produção, compose, Authelia, Caddy, LLDAP, scripts, worker e provisionamento: nenhuma alteração" || bad "arquivos protegidos alterados"
+[ -z "$(git status --porcelain -- compose.yml compose.lldap.yml authelia caddy lldap scripts ':!scripts/sql/identity-roles.sql' src/AccessGateway.Lldap src/AccessGateway.Identity.Worker src/AccessGateway.Identity.Provisioning src/AccessGateway.Identity.Provisioning.Lldap)" ] && ok "produção, compose, Authelia, Caddy, LLDAP, scripts, worker e provisionamento: nenhuma alteração" || bad "arquivos protegidos alterados"
 printf '\nRESULTADO admin-api: %s PASS, %s FAIL\n' "$PASS" "$FAIL" | tee -a "$OUT/run.log"
 [ "$FAIL" = 0 ]
