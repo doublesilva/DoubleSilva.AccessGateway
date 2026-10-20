@@ -29,6 +29,9 @@ public interface IAdminIdentityReader
     Task<AdminReadResult> GetByIdAsync(Guid personId, CancellationToken cancellationToken = default);
 
     Task<AdminReadResult> GetByUsernameAsync(string? username, CancellationToken cancellationToken = default);
+
+    /// <summary>Listagem paginada/filtrada/ordenada, feita no PostgreSQL pela visão sem CPF (T09.6.6).</summary>
+    Task<AdminListResult> ListAsync(AdminListQuery query, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -48,6 +51,61 @@ public sealed class AdminIdentityReader(NpgsqlDataSource dataSource) : IAdminIde
         return parsed.IsSuccess ? QueryAsync("username = @p", parsed.Value.Value, cancellationToken) : Task.FromResult(new AdminReadResult(AdminReadOutcome.Invalid, null));
     }
 
+
+    public async Task<AdminListResult> ListAsync(AdminListQuery query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (query.Page < 1 || query.Page > AdminListQuery.MaxPage || query.PageSize is < 1 or > AdminListQuery.MaxPageSize || !Enum.IsDefined(query.SortBy)
+            || (query.Status is { } st && !Enum.IsDefined(st)) || (query.Search is { Length: > AdminListQuery.MaxSearchLength }))
+            return new AdminListResult(AdminReadOutcome.Invalid, [], 0);
+
+        // Nomes de coluna vêm SOMENTE desta lista fechada (nunca do cliente); valores vão por parâmetro. A visão não tem CPF nem dado criptográfico.
+        var column = query.SortBy switch { AdminSortField.Username => "username", AdminSortField.FullName => "full_name", _ => "email" };
+        var direction = query.Descending ? "DESC" : "ASC";
+        var where = new List<string>();
+        if (!string.IsNullOrWhiteSpace(query.Search)) where.Add("(username ILIKE @search ESCAPE '\\' OR full_name ILIKE @search ESCAPE '\\' OR email ILIKE @search ESCAPE '\\')");
+        if (query.Status is not null) where.Add("status = @status");
+        var clause = where.Count == 0 ? "" : " WHERE " + string.Join(" AND ", where);
+        try
+        {
+            await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+            long total;
+            await using (var count = new NpgsqlCommand("SELECT count(*) FROM identity.identities_for_admin_read" + clause, conn))
+            {
+                Bind(count);
+                total = (long)(await count.ExecuteScalarAsync(cancellationToken))!;
+            }
+
+            var items = new List<AdminIdentity>();
+            // desempate determinístico: valor (sem caixa) e, por fim, o identificador estável (sempre crescente)
+            await using (var page = new NpgsqlCommand(
+                             "SELECT id, username, full_name, email, phone, status, version FROM identity.identities_for_admin_read" + clause
+                             + $" ORDER BY lower({column}) {direction}, {column} {direction}, id ASC LIMIT @limit OFFSET @offset", conn))
+            {
+                Bind(page);
+                page.Parameters.AddWithValue("limit", query.PageSize);
+                page.Parameters.AddWithValue("offset", (query.Page - 1) * query.PageSize);
+                await using var r = await page.ExecuteReaderAsync(cancellationToken);
+                while (await r.ReadAsync(cancellationToken))
+                    items.Add(new AdminIdentity(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4), Enum.Parse<IdentityStatus>(r.GetString(5)), r.GetInt64(6)));
+            }
+
+            return new AdminListResult(AdminReadOutcome.Found, items, total);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return new AdminListResult(AdminReadOutcome.Unavailable, [], 0);
+        }
+
+        void Bind(NpgsqlCommand cmd)
+        {
+            if (!string.IsNullOrWhiteSpace(query.Search)) cmd.Parameters.AddWithValue("search", "%" + EscapeLike(query.Search.Trim()) + "%");
+            if (query.Status is not null) cmd.Parameters.AddWithValue("status", query.Status.Value.ToString());
+        }
+    }
+
+    /// <summary>Torna <c>\</c>, <c>%</c> e <c>_</c> literais (o termo do cliente nunca vira curinga).</summary>
+    internal static string EscapeLike(string s) => s.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
     private async Task<AdminReadResult> QueryAsync(string where, object value, CancellationToken ct)
     {
         try
@@ -65,3 +123,26 @@ public sealed class AdminIdentityReader(NpgsqlDataSource dataSource) : IAdminIde
         }
     }
 }
+
+/// <summary>Campos de ordenação autorizados (lista fechada; o cliente nunca escolhe nome de coluna).</summary>
+public enum AdminSortField
+{
+    Username,
+    FullName,
+    Email,
+}
+
+/// <summary>Consulta de listagem já validada pela borda: <c>Search</c> é texto literal (curingas SQL não têm efeito).</summary>
+public sealed record AdminListQuery(string? Search, IdentityStatus? Status, int Page, int PageSize, AdminSortField SortBy, bool Descending)
+{
+    public const int MaxPageSize = 100;
+
+    public const int MaxPage = 100_000;
+
+    public const int MaxSearchLength = 100;
+
+    /// <summary>Sem o termo pesquisado (pode ser dado pessoal).</summary>
+    public override string ToString() => $"AdminListQuery(page {Page}, size {PageSize}, {SortBy}{(Descending ? " desc" : "")})";
+}
+
+public sealed record AdminListResult(AdminReadOutcome Outcome, IReadOnlyList<AdminIdentity> Items, long TotalCount);

@@ -96,7 +96,7 @@ public class AdminReadViewTests
     [Fact]
     public void O_contrato_so_expoe_leitura_e_o_registro_nao_carrega_cpf()
     {
-        Assert.Equal(["GetByIdAsync", "GetByUsernameAsync"], typeof(IAdminIdentityReader).GetMethods().Select(m => m.Name).Order());
+        Assert.Equal(["GetByIdAsync", "GetByUsernameAsync", "ListAsync"], typeof(IAdminIdentityReader).GetMethods().Select(m => m.Name).Order());
         Assert.DoesNotContain(typeof(AdminIdentity).GetProperties(), p => new[] { "Cpf", "Hmac", "Cipher", "Key" }.Any(w => p.Name.Contains(w, StringComparison.OrdinalIgnoreCase)));
     }
 }

@@ -22,6 +22,9 @@ namespace AccessGateway.Admin.Api
     /// <summary>Resposta de consulta: nenhum dado de CPF (nem cifra, HMAC ou chave).</summary>
     public sealed record AdminUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion);
 
+    /// <summary>Página de resultados: itens com os mesmos sete campos públicos do GET por id.</summary>
+    public sealed record AdminUserListResponse(IReadOnlyList<AdminUserResponse> Items, int Page, int PageSize, long TotalCount, int TotalPages);
+
 
     /// <summary>Entrada do cadastro. Todas as validações e normalizações são do domínio (nenhuma regra aqui).</summary>
     public sealed record CreateUserRequest(string? FullName, string? Username, string? Email, string? Cpf, string? Phone)
@@ -318,6 +321,76 @@ namespace AccessGateway.Admin.Api
                 => ChangeStatusAsync("activate", id, http, (pid, v, c) => svc.ActivateAsync(pid, v, c), lf, ct));
             users.MapPost("/{id}/disable", (string id, HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct)
                 => ChangeStatusAsync("disable", id, http, (pid, v, c) => svc.DisableAsync(pid, v, c), lf, ct));
+            users.MapGet("", async (HttpContext http, IAdminIdentityReader svc, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                var invalid = new List<string>(); // só NOMES de parâmetros, nunca os valores
+                string? One(string name)
+                {
+                    var v = http.Request.Query[name];
+                    if (v.Count > 1) { invalid.Add(name); return null; }
+                    return v.Count == 0 ? null : v[0];
+                }
+
+                int Int(string name, int def, int min, int max)
+                {
+                    var s = One(name);
+                    if (s is null) return def;
+                    if (!int.TryParse(s, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) || n < min || n > max) { invalid.Add(name); return def; }
+                    return n;
+                }
+
+                var search = One("search");
+                if (search is not null && (search.Length > AdminListQuery.MaxSearchLength || search.Any(char.IsControl))) { invalid.Add("search"); search = null; }
+                AccessGateway.Identity.IdentityStatus? status = null;
+                var statusText = One("status");
+                if (statusText is not null)
+                {
+                    if (statusText is "Pending" or "Active" or "Disabled") status = Enum.Parse<AccessGateway.Identity.IdentityStatus>(statusText); // só os três nomes, sem números nem variações
+                    else invalid.Add("status");
+                }
+
+                var page = Int("page", 1, 1, AdminListQuery.MaxPage);
+                var pageSize = Int("pageSize", 20, 1, AdminListQuery.MaxPageSize);
+                var sortBy = AdminSortField.Username;
+                var sortText = One("sortBy");
+                if (sortText is not null)
+                {
+                    switch (sortText.ToLowerInvariant())
+                    {
+                        case "username": sortBy = AdminSortField.Username; break;
+                        case "fullname": sortBy = AdminSortField.FullName; break;
+                        case "email": sortBy = AdminSortField.Email; break;
+                        default: invalid.Add("sortBy"); break;
+                    }
+                }
+
+                var descending = false;
+                var dirText = One("sortDirection");
+                if (dirText is not null)
+                {
+                    switch (dirText.ToLowerInvariant())
+                    {
+                        case "asc": break;
+                        case "desc": descending = true; break;
+                        default: invalid.Add("sortDirection"); break;
+                    }
+                }
+
+                if (invalid.Count > 0)
+                    return Results.Json(new ProblemDetails
+                    {
+                        Status = 400, Title = "Parâmetros de consulta inválidos.", Type = "urn:accessgateway:problem:invalid-query",
+                        Extensions = { ["parameters"] = invalid.Distinct().Order(StringComparer.Ordinal).ToArray() },
+                    }, statusCode: 400, contentType: "application/problem+json");
+
+                var result = await svc.ListAsync(new AdminListQuery(search, status, page, pageSize, sortBy, descending), ct);
+                lf.CreateLogger("AdminApi").LogInformation("admin-list result={Result} count={Count}", result.Outcome, result.Items.Count); // sem o termo pesquisado nem identificadores
+                if (result.Outcome != AdminReadOutcome.Found) return Problem(503, "unavailable", "Serviço temporariamente indisponível.");
+                var totalPages = (int)((result.TotalCount + pageSize - 1) / pageSize);
+                return Results.Json(new AdminUserListResponse(
+                    result.Items.Select(v => new AdminUserResponse(v.PersonId, v.FullName, v.Username, v.Email, v.Phone, v.Status.ToString(), v.Version)).ToArray(),
+                    page, pageSize, result.TotalCount, totalPages));
+            });
             return app;
         }
 
