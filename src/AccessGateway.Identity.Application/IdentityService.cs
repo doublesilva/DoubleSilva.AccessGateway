@@ -36,7 +36,7 @@ public sealed class IdentityService : IIdentityService
         _newId = idGenerator ?? Guid.CreateVersion7;
     }
 
-    public async Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default)
+    public async Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         var personId = _newId(); // definitivo, ANTES de cifrar: entra como dado autenticado da cifra
@@ -77,7 +77,7 @@ public sealed class IdentityService : IIdentityService
 
         try
         {
-            var added = await _store.AddAsync(identity, cpf, cancellationToken, ProvisioningIds.Intent(ProvisioningKind.CreateUser, personId, 1));
+            var added = await _store.AddAsync(identity, cpf, cancellationToken, ProvisioningIds.Intent(ProvisioningKind.CreateUser, personId, 1), audit);
             return Map(added);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -115,7 +115,7 @@ public sealed class IdentityService : IIdentityService
         }
     }
 
-    public async Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default)
+    public async Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         var phone = command.Phone ?? PhoneInput.Keep;
@@ -186,7 +186,7 @@ public sealed class IdentityService : IIdentityService
             }
 
             var result = await _store.UpdateProfileAsync(command.PersonId, command.ExpectedVersion, new ProfileChanges(name, email, phoneChange, protectedCpf), cancellationToken,
-                ProvisioningIds.Intent(ProvisioningKind.UpdateUser, command.PersonId, command.ExpectedVersion + 1));
+                ProvisioningIds.Intent(ProvisioningKind.UpdateUser, command.PersonId, command.ExpectedVersion + 1), audit);
             return Map(result);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -195,17 +195,17 @@ public sealed class IdentityService : IIdentityService
         }
     }
 
-    public Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default)
-        => ChangeStatusAsync(personId, expectedVersion, IdentityStatus.Active, cancellationToken);
+    public Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null)
+        => ChangeStatusAsync(personId, expectedVersion, IdentityStatus.Active, cancellationToken, audit);
 
-    public Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default)
-        => ChangeStatusAsync(personId, expectedVersion, IdentityStatus.Disabled, cancellationToken);
+    public Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null)
+        => ChangeStatusAsync(personId, expectedVersion, IdentityStatus.Disabled, cancellationToken, audit);
 
-    private async Task<IdentityResult<IdentityView>> ChangeStatusAsync(Guid personId, long expectedVersion, IdentityStatus to, CancellationToken ct)
+    private async Task<IdentityResult<IdentityView>> ChangeStatusAsync(Guid personId, long expectedVersion, IdentityStatus to, CancellationToken ct, AdminAuditEntry? audit = null)
     {
         try
         {
-            return Map(await _store.SetStatusAsync(personId, expectedVersion, to, ct, ProvisioningIds.Intent(ProvisioningKind.SetAccessState, personId, expectedVersion + 1)));
+            return Map(await _store.SetStatusAsync(personId, expectedVersion, to, ct, ProvisioningIds.Intent(ProvisioningKind.SetAccessState, personId, expectedVersion + 1), audit));
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

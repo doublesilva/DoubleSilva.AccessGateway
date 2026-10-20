@@ -43,6 +43,30 @@ internal sealed class UsernameReservation
     public DateTimeOffset ReservedAt { get; set; }
 }
 
+/// <summary>Evento de auditoria administrativa (T09.6.8). Sem CPF, dados pessoais, corpo da requisição, token nem mensagem de exceção.</summary>
+internal sealed class AdminAuditEventRecord
+{
+    public Guid EventId { get; set; }
+
+    public DateTimeOffset OccurredAt { get; set; }
+
+    public string ActorIssuer { get; set; } = "";
+
+    public string ActorSubject { get; set; } = "";
+
+    public Guid? PersonId { get; set; }
+
+    public string Operation { get; set; } = "";
+
+    public string Result { get; set; } = "";
+
+    public string CorrelationId { get; set; } = "";
+
+    public string? ErrorCode { get; set; }
+
+    public bool ConfirmedChange { get; set; }
+}
+
 /// <summary>Linha de <c>identity.provisioning_operations</c>: intenção durável de sincronizar uma identidade com o diretório. Sem dados pessoais nem segredos.</summary>
 internal sealed class ProvisioningOperationRecord
 {
@@ -85,6 +109,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
     public DbSet<UsernameReservation> UsernameReservations => Set<UsernameReservation>();
 
     public DbSet<ProvisioningOperationRecord> ProvisioningOperations => Set<ProvisioningOperationRecord>();
+    public DbSet<AdminAuditEventRecord> AdminAuditEvents => Set<AdminAuditEventRecord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -122,6 +147,33 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.HasIndex(x => new { x.PersonId, x.Sequence }).HasDatabaseName("ix_prov_ops_person_sequence");
             e.HasIndex(x => new { x.State, x.NextAttemptAt }).HasDatabaseName("ix_prov_ops_state_next");
             e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_prov_ops_identity");
+        });
+
+        modelBuilder.Entity<AdminAuditEventRecord>(e =>
+        {
+            // Sem chave estrangeira: o evento de uma tentativa pode se referir a identidade inexistente, e a auditoria não pode depender da linha auditada.
+            e.ToTable("admin_audit_events", t =>
+            {
+                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser')");
+                t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
+                t.HasCheckConstraint("ck_admin_audit_confirmed", "(result = 'Succeeded') = confirmed_change"); // Succeeded só junto da alteração confirmada; tentativas nunca
+                t.HasCheckConstraint("ck_admin_audit_actor", "actor_issuer ~ '^[\x21-\x7E]+$' AND actor_subject ~ '^[\x21-\x7E]+$' AND correlation_id ~ '^[\x21-\x7E]+$'");
+                t.HasCheckConstraint("ck_admin_audit_error_code", "error_code IS NULL OR error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
+            });
+            e.HasKey(x => x.EventId).HasName("pk_admin_audit_events");
+            e.Property(x => x.EventId).HasColumnName("event_id").ValueGeneratedNever();
+            e.Property(x => x.OccurredAt).HasColumnName("occurred_at").HasDefaultValueSql("now()").ValueGeneratedOnAdd();
+            e.Property(x => x.ActorIssuer).HasColumnName("actor_issuer").HasMaxLength(256).IsRequired();
+            e.Property(x => x.ActorSubject).HasColumnName("actor_subject").HasMaxLength(256).IsRequired();
+            e.Property(x => x.PersonId).HasColumnName("person_id");
+            e.Property(x => x.Operation).HasColumnName("operation").HasMaxLength(16).IsRequired();
+            e.Property(x => x.Result).HasColumnName("result").HasMaxLength(24).IsRequired();
+            e.Property(x => x.CorrelationId).HasColumnName("correlation_id").HasMaxLength(256).IsRequired();
+            e.Property(x => x.ErrorCode).HasColumnName("error_code").HasMaxLength(64);
+            e.Property(x => x.ConfirmedChange).HasColumnName("confirmed_change");
+            e.HasIndex(x => new { x.PersonId, x.OccurredAt }).HasDatabaseName("ix_admin_audit_person_time");
+            e.HasIndex(x => new { x.ActorIssuer, x.ActorSubject, x.OccurredAt }).HasDatabaseName("ix_admin_audit_actor_time");
+            e.HasIndex(x => x.CorrelationId).HasDatabaseName("ix_admin_audit_correlation");
         });
 
         modelBuilder.Entity<UsernameReservation>(e =>

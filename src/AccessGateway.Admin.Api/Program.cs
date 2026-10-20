@@ -127,6 +127,7 @@ namespace AccessGateway.Admin.Api
             builder.Services.AddKeyedSingleton("read", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.Database, "agw-admin-api"));
             builder.Services.AddKeyedSingleton("write", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.WriteDatabase, "agw-admin-api-write"));
             builder.Services.AddSingleton<IAdminIdentityReader>(sp => new AdminIdentityReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("read"))); // leitura pela visão sem CPF
+            builder.Services.AddSingleton(sp => new AdminAuditWriter(sp.GetRequiredKeyedService<NpgsqlDataSource>("write"))); // auditoria: conexão de escrita (agw_api), só INSERT
             builder.Services.AddSingleton<ICpfProtector>(sp =>
             {
                 var c = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.Cpf;
@@ -218,8 +219,10 @@ namespace AccessGateway.Admin.Api
             });
             users.MapGet("/by-username/{username}", async (string username, IAdminIdentityReader svc, ILoggerFactory lf, CancellationToken ct)
                 => Respond(lf, "by-username", await svc.GetByUsernameAsync(username, ct)));
-            users.MapPost("", async (HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct) =>
+            users.MapPost("", async (HttpContext http, IIdentityService svc, AdminAuditWriter audit, ILoggerFactory lf, CancellationToken ct) =>
             {
+                var entry = Actor(http, AdminAuditOperation.CreateUser);
+                if (entry is null) return Unidentified();
                 CreateUserRequest? body;
                 try
                 {
@@ -231,9 +234,10 @@ namespace AccessGateway.Admin.Api
                     body = null; // JSON ilegível, tipo de conteúdo errado ou corpo grande demais
                 }
 
-                if (body is null) return Problem(400, "invalid-request", "Corpo da requisição inválido.");
-                var result = await svc.CreateAsync(new CreateIdentityCommand(body.FullName, body.Username, body.Email, body.Cpf, body.Phone), ct);
+                if (body is null) return await Rejected(audit, lf, entry, null, "InvalidRequest", Problem(400, "invalid-request", "Corpo da requisição inválido."));
+                var result = await svc.CreateAsync(new CreateIdentityCommand(body.FullName, body.Username, body.Email, body.Cpf, body.Phone), ct, entry);
                 lf.CreateLogger("AdminApi").LogInformation("admin-create result={Result} outcome={Outcome}", result.Succeeded ? "Created" : result.Error, result.Outcome); // sem dado pessoal nem identificador
+                await RecordOutcomeAsync(audit, lf, entry, null, result, null);
                 if (result.Succeeded)
                 {
                     var v = result.Value;
@@ -264,9 +268,11 @@ namespace AccessGateway.Admin.Api
                     _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
                 };
             });
-            users.MapPut("/{id}", async (string id, HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct) =>
+            users.MapPut("/{id}", async (string id, HttpContext http, IIdentityService svc, AdminAuditWriter audit, ILoggerFactory lf, CancellationToken ct) =>
             {
-                if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return Problem(400, "invalid-id", "Identificador inválido.");
+                var entry = Actor(http, AdminAuditOperation.UpdateUser);
+                if (entry is null) return Unidentified();
+                if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return await Rejected(audit, lf, entry, null, "InvalidId", Problem(400, "invalid-id", "Identificador inválido."));
                 UpdateCommandBody? parsed;
                 try
                 {
@@ -279,12 +285,13 @@ namespace AccessGateway.Admin.Api
                     parsed = null; // JSON ilegível, corpo grande demais
                 }
 
-                if (parsed is null) return Problem(400, "invalid-request", "Corpo da requisição inválido.");
-                if (parsed.ForbiddenField) return Problem(400, "forbidden-field", "Campo não editável por este endpoint (username, personId e status são imutáveis aqui).");
-                if (parsed.ExpectedVersion is null or < 1) return Problem(400, "invalid-version", "expectedVersion é obrigatório e deve ser um inteiro positivo.");
+                if (parsed is null) return await Rejected(audit, lf, entry, personId, "InvalidRequest", Problem(400, "invalid-request", "Corpo da requisição inválido."));
+                if (parsed.ForbiddenField) return await Rejected(audit, lf, entry, personId, "ForbiddenField", Problem(400, "forbidden-field", "Campo não editável por este endpoint (username, personId e status são imutáveis aqui)."));
+                if (parsed.ExpectedVersion is null or < 1) return await Rejected(audit, lf, entry, personId, "InvalidVersion", Problem(400, "invalid-version", "expectedVersion é obrigatório e deve ser um inteiro positivo."));
 
-                var result = await svc.UpdateProfileAsync(new UpdateProfileCommand(personId, parsed.ExpectedVersion.Value, parsed.FullName, parsed.Email, parsed.Phone, parsed.Cpf), ct);
+                var result = await svc.UpdateProfileAsync(new UpdateProfileCommand(personId, parsed.ExpectedVersion.Value, parsed.FullName, parsed.Email, parsed.Phone, parsed.Cpf), ct, entry);
                 lf.CreateLogger("AdminApi").LogInformation("admin-update result={Result} outcome={Outcome}", result.Succeeded ? "Updated" : result.Error, result.Outcome); // sem dado pessoal nem identificador
+                await RecordOutcomeAsync(audit, lf, entry, personId, result, parsed.ExpectedVersion);
                 if (result.Succeeded)
                 {
                     var v = result.Value;
@@ -321,10 +328,10 @@ namespace AccessGateway.Admin.Api
                     _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
                 };
             });
-            users.MapPost("/{id}/activate", (string id, HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct)
-                => ChangeStatusAsync("activate", id, http, (pid, v, c) => svc.ActivateAsync(pid, v, c), lf, ct));
-            users.MapPost("/{id}/disable", (string id, HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct)
-                => ChangeStatusAsync("disable", id, http, (pid, v, c) => svc.DisableAsync(pid, v, c), lf, ct));
+            users.MapPost("/{id}/activate", (string id, HttpContext http, IIdentityService svc, AdminAuditWriter audit, ILoggerFactory lf, CancellationToken ct)
+                => ChangeStatusAsync("activate", AdminAuditOperation.ActivateUser, id, http, audit, (pid, v, e, c) => svc.ActivateAsync(pid, v, c, e), lf, ct));
+            users.MapPost("/{id}/disable", (string id, HttpContext http, IIdentityService svc, AdminAuditWriter audit, ILoggerFactory lf, CancellationToken ct)
+                => ChangeStatusAsync("disable", AdminAuditOperation.DisableUser, id, http, audit, (pid, v, e, c) => svc.DisableAsync(pid, v, c, e), lf, ct));
             users.MapGet("", async (HttpContext http, IAdminIdentityReader svc, ILoggerFactory lf, CancellationToken ct) =>
             {
                 var invalid = new List<string>(); // só NOMES de parâmetros, nunca os valores
@@ -414,16 +421,18 @@ namespace AccessGateway.Admin.Api
         /// Ativação/desativação: nenhuma regra de transição aqui (é do domínio via <see cref="IIdentityService"/>). Corpo: somente <c>expectedVersion</c>.
         /// Sucesso = 200 "concluído no PostgreSQL"; a projeção no diretório depende da outbox (nunca se afirma acesso habilitado).
         /// </summary>
-        private static async Task<IResult> ChangeStatusAsync(string action, string id, HttpContext http, Func<Guid, long, CancellationToken, Task<IdentityResult<IdentityView>>> change, ILoggerFactory lf, CancellationToken ct)
+        private static async Task<IResult> ChangeStatusAsync(string action, AdminAuditOperation op, string id, HttpContext http, AdminAuditWriter audit, Func<Guid, long, AdminAuditEntry, CancellationToken, Task<IdentityResult<IdentityView>>> change, ILoggerFactory lf, CancellationToken ct)
         {
-            if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return Problem(400, "invalid-id", "Identificador inválido.");
+            var entry = Actor(http, op);
+            if (entry is null) return Unidentified();
+            if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return await Rejected(audit, lf, entry, null, "InvalidId", Problem(400, "invalid-id", "Identificador inválido."));
             long? version;
             var forbidden = false;
             try
             {
                 http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = 1024;
                 using var doc = await System.Text.Json.JsonDocument.ParseAsync(http.Request.Body, cancellationToken: ct);
-                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return await Rejected(audit, lf, entry, personId, "InvalidRequest", Problem(400, "invalid-request", "Corpo da requisição inválido."));
                 version = null;
                 foreach (var p in doc.RootElement.EnumerateObject())
                 {
@@ -435,14 +444,15 @@ namespace AccessGateway.Admin.Api
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                return await Rejected(audit, lf, entry, personId, "InvalidRequest", Problem(400, "invalid-request", "Corpo da requisição inválido."));
             }
 
-            if (forbidden) return Problem(400, "forbidden-field", "Somente expectedVersion é aceito neste endpoint.");
-            if (version is null or < 1) return Problem(400, "invalid-version", "expectedVersion é obrigatório e deve ser um inteiro positivo.");
+            if (forbidden) return await Rejected(audit, lf, entry, personId, "ForbiddenField", Problem(400, "forbidden-field", "Somente expectedVersion é aceito neste endpoint."));
+            if (version is null or < 1) return await Rejected(audit, lf, entry, personId, "InvalidVersion", Problem(400, "invalid-version", "expectedVersion é obrigatório e deve ser um inteiro positivo."));
 
-            var result = await change(personId, version.Value, ct);
+            var result = await change(personId, version.Value, entry, ct);
             lf.CreateLogger("AdminApi").LogInformation("admin-{Action} result={Result} outcome={Outcome}", action, result.Succeeded ? "Done" : result.Error, result.Outcome); // sem dado pessoal nem identificador
+            await RecordOutcomeAsync(audit, lf, entry, personId, result, version);
             if (result.Succeeded)
             {
                 var v = result.Value;
@@ -467,6 +477,53 @@ namespace AccessGateway.Admin.Api
                 }, statusCode: 503, contentType: "application/problem+json"),
                 _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
             };
+        }
+
+        /// <summary>
+        /// Ator = <c>iss</c> + <c>sub</c> do JWT JÁ validado (nunca username, e-mail nem o token). Só é chamado depois da autenticação e da política: uma tentativa recusada
+        /// antes disso nem chega aqui, então nenhum evento com ator inventado é gerado. A correlação é o identificador da requisição gerado pelo servidor.
+        /// </summary>
+        private static AdminAuditEntry? Actor(HttpContext http, AdminAuditOperation operation)
+        {
+            http.Response.Headers["X-Correlation-Id"] = http.TraceIdentifier;
+            return AdminAuditEntry.TryCreate(http.User.FindFirst("iss")?.Value, http.User.FindFirst("sub")?.Value, operation, http.TraceIdentifier);
+        }
+
+        /// <summary>Sem <c>iss</c>/<c>sub</c> utilizáveis não há como atribuir a ação: falha fechada, nada é executado.</summary>
+        private static IResult Unidentified() => Problem(403, "actor-unidentified", "Não foi possível identificar o administrador autenticado.");
+
+        /// <summary>Tentativa autorizada recusada pela borda (corpo/identificador/versão inválidos): registra e devolve a resposta já montada.</summary>
+        private static async Task<IResult> Rejected(AdminAuditWriter audit, ILoggerFactory lf, AdminAuditEntry entry, Guid? personId, string code, IResult response)
+        {
+            if (!await audit.RecordAttemptAsync(entry, AdminAuditResult.ValidationRejected, personId, code, CancellationToken.None))
+                lf.CreateLogger("AdminApi").LogWarning("audit-write-failed result={Result}", AdminAuditResult.ValidationRejected);
+            return response;
+        }
+
+        /// <summary>
+        /// Alteração CONFIRMADA já foi auditada dentro da transação (nada a fazer aqui). Sucesso sem mudança e todas as falhas viram registro de TENTATIVA,
+        /// independente; se esse registro falhar, só se loga o fato (a resposta da operação não muda e uma operação incerta não vira confirmada nem negada).
+        /// </summary>
+        private static async Task RecordOutcomeAsync(AdminAuditWriter audit, ILoggerFactory lf, AdminAuditEntry entry, Guid? personId, IdentityResult<IdentityView> result, long? expectedVersion)
+        {
+            (AdminAuditResult Result, string Code)? attempt = result.Succeeded
+                ? (expectedVersion is not null && result.Value.Version == expectedVersion ? (AdminAuditResult.NoChanges, "NoChange") : null)
+                : result.Error switch
+                {
+                    ApplicationError.Validation => (AdminAuditResult.ValidationRejected, "Validation"),
+                    ApplicationError.NoChanges => (AdminAuditResult.NoChanges, "NoFields"),
+                    ApplicationError.Conflict => (AdminAuditResult.Conflict, "Conflict"),
+                    ApplicationError.VersionConflict => (AdminAuditResult.VersionConflict, "VersionConflict"),
+                    ApplicationError.NotFound => (AdminAuditResult.NotFound, "NotFound"),
+                    ApplicationError.InvalidTransition => (AdminAuditResult.Failed, "InvalidTransition"),
+                    ApplicationError.CryptoFailure => (AdminAuditResult.Failed, "CryptoFailure"),
+                    ApplicationError.StorageFailure when result.Outcome == StorageOutcome.Unknown => (AdminAuditResult.OutcomeUnknown, "StorageUnknown"),
+                    _ => (AdminAuditResult.Failed, "StorageFailure"),
+                };
+            if (attempt is null) return;
+            var target = personId ?? (result.Succeeded ? result.Value.PersonId : null);
+            if (!await audit.RecordAttemptAsync(entry, attempt.Value.Result, target, attempt.Value.Code, CancellationToken.None))
+                lf.CreateLogger("AdminApi").LogWarning("audit-write-failed result={Result}", attempt.Value.Result);
         }
 
         private static IResult Respond(ILoggerFactory lf, string kind, AdminReadResult r)

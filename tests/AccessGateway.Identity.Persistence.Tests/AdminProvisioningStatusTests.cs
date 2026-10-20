@@ -105,9 +105,9 @@ public class AdminProvisioningStatusTests
         await db.Store.AddAsync(identity, Fake.Protected(), default, new ProvisioningIntent(Guid.NewGuid(), ProvisioningKind.CreateUser));
         var ops = await db.ScalarAsync<string>("SELECT string_agg(operation_id::text || state, ',' ORDER BY sequence) FROM identity.provisioning_operations");
         var ids = await db.ScalarAsync<string>("SELECT string_agg(id::text || version::text, ',' ORDER BY id) FROM identity.identities");
-        var objects = "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname <> 'provisioning_status_for_admin_read' ORDER BY 1";
+        var objects = "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname <> 'provisioning_status_for_admin_read' AND c.relname NOT LIKE '%admin_audit%' ORDER BY 1";
         var before = await Names(db, objects);
-        var previous = IdentityDatabase.MigrationNames().ToList()[^2];
+        var previous = IdentityDatabase.MigrationNames().ToList().BeforeMigration("AdminProvisioningStatusView");
 
         await IdentityDatabase.RevertAsync(db.DataSource, previous);
         Assert.Equal(0, await db.ScalarAsync<long>("SELECT count(*) FROM information_schema.views WHERE table_schema='identity' AND table_name='provisioning_status_for_admin_read'"));
@@ -169,7 +169,7 @@ public class AdminProvisioningStatusTests
         Assert.Equal(AdminProvisioningState.Failed, (await Get(a.PersonId)).OverallStatus);
 
         Assert.Equal(AdminReadOutcome.NotFound, (await reader.GetProvisioningAsync(Guid.NewGuid())).Outcome);
-        await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList()[^2]);
+        await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList().BeforeMigration("AdminProvisioningStatusView"));
         Assert.Equal(AdminReadOutcome.Unavailable, (await reader.GetProvisioningAsync(a.PersonId)).Outcome); // falha de armazenamento nunca vira NotProvisioned
     }
 

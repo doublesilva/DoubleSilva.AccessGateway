@@ -63,3 +63,9 @@ GRANT SELECT ON identity.identities_for_admin_read TO agw_api_ro;
 -- identity_version, attempts, created_at, updated_at. Sem operation_id, lease_token, lease_expires_at, next_attempt_at, last_error_code ou version; a tabela
 -- provisioning_operations continua sem nenhum privilégio para este papel.
 GRANT SELECT ON identity.provisioning_status_for_admin_read TO agw_api_ro;
+
+-- ===== T09.6.8 — auditoria das operações administrativas =====
+-- agw_api (API de comandos): SOMENTE INSERT em identity.admin_audit_events. Sem SELECT, UPDATE, DELETE ou TRUNCATE (e o gatilho da tabela também os recusa).
+-- agw_api_ro, agw_worker e agw_monitor: NENHUM privilégio na tabela. Quem administra o esquema (dono/migrations) é outro papel; um dono ou superusuário do banco
+-- ainda pode alterar ou apagar eventos (a tabela não é "imutável" contra eles).
+GRANT INSERT ON identity.admin_audit_events TO agw_api;

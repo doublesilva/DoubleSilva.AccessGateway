@@ -1,3 +1,4 @@
+using AccessGateway.Identity.Persistence;
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
@@ -389,16 +390,16 @@ public class AdminApiStatusTests(CreateFixture f) : IClassFixture<CreateFixture>
             return Task.FromResult((IdentityResult<IdentityView>)failed.Invoke(null, [error, outcome])!);
         }
 
-        public Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default) => Fail();
+        public Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => Fail();
 
-        public Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default) => Fail();
+        public Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => Fail();
 
-        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => throw new NotSupportedException();
 
         public Task<IdentityResult<IdentityView>> GetAsync(Guid personId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<IdentityResult<IdentityView>> GetByUsernameAsync(string? username, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-        public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => throw new NotSupportedException();
     }
 }

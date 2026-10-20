@@ -1,3 +1,4 @@
+using AccessGateway.Identity.Persistence;
 namespace AccessGateway.Identity.Application;
 
 /// <summary>Categoria estável do resultado de uma operação. Nunca carrega dado pessoal nem texto de exceção.</summary>
@@ -146,17 +147,17 @@ public sealed record UpdateProfileCommand(Guid PersonId, long ExpectedVersion, s
 /// </summary>
 public interface IIdentityService
 {
-    Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default);
+    Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null);
 
     Task<IdentityResult<IdentityView>> GetAsync(Guid personId, CancellationToken cancellationToken = default);
 
     Task<IdentityResult<IdentityView>> GetByUsernameAsync(string? username, CancellationToken cancellationToken = default);
 
-    Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default);
+    Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null);
 
     /// <summary>Pendente/Desativada → Ativa.</summary>
-    Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default);
+    Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null);
 
     /// <summary>Pendente/Ativa → Desativada. Nada é apagado e o username continua reservado.</summary>
-    Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default);
+    Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null);
 }

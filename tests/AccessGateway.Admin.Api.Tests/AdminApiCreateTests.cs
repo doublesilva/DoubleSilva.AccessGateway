@@ -1,3 +1,4 @@
+using AccessGateway.Identity.Persistence;
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
@@ -443,7 +444,7 @@ public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
     {
         public int Calls;
 
-        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default)
+        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null)
         {
             Interlocked.Increment(ref Calls);
             var failed = typeof(IdentityResult<IdentityView>).GetMethod("Failed", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -454,10 +455,10 @@ public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
 
         public Task<IdentityResult<IdentityView>> GetByUsernameAsync(string? username, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-        public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => throw new NotSupportedException();
 
-        public Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => throw new NotSupportedException();
 
-        public Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => throw new NotSupportedException();
     }
 }

@@ -134,3 +134,9 @@ internal static class Fake
     public static ProtectedCpf Protected(byte[]? hmac = null, string keyId = "k-test-1", int cipherLength = 48)
         => new(RandomNumberGenerator.GetBytes(cipherLength), keyId, hmac ?? RandomNumberGenerator.GetBytes(32));
 }
+
+internal static class MigrationNameExtensions
+{
+    /// <summary>A migration imediatamente anterior à de nome <paramref name="name"/> (reverter até ela remove a <paramref name="name"/> e as posteriores).</summary>
+    public static string BeforeMigration(this List<string> all, string name) => all[all.FindIndex(n => n.EndsWith("_" + name, StringComparison.Ordinal)) - 1];
+}
