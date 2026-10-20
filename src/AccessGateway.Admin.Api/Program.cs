@@ -1085,6 +1085,12 @@ namespace AccessGateway.Admin.Api
                 ApplicationError.NotFound => Problem(404, "not-found", "Identidade não encontrada."),
                 ApplicationError.VersionConflict => Problem(409, "version-conflict", "A identidade foi alterada por outra operação (versão desatualizada). Consulte a versão atual e reaplique; nada foi sobrescrito."),
                 ApplicationError.InvalidTransition => Problem(409, "invalid-transition", "Transição de status não permitida a partir do estado atual."),
+                // T09.7.4: identidade criada por convite ainda não pronta (etapas gerais; nenhum segredo): nada foi alterado, enfileirado ou auditado como alteração
+                ApplicationError.ActivationNotReady => Results.Json(new ProblemDetails
+                {
+                    Status = 409, Title = "O cadastro ainda não está pronto para ativação.", Type = "urn:accessgateway:problem:activation-not-ready",
+                    Detail = "Há etapas pendentes do convite. Nada foi alterado.", Extensions = { ["pendingSteps"] = result.PendingSteps.ToArray() },
+                }, statusCode: 409, contentType: "application/problem+json"),
                 ApplicationError.StorageFailure when result.Outcome == StorageOutcome.NotApplied => Problem(503, "unavailable", "Serviço temporariamente indisponível. Nada foi alterado."),
                 ApplicationError.StorageFailure => Results.Json(new ProblemDetails
                 {
@@ -1133,6 +1139,7 @@ namespace AccessGateway.Admin.Api
                     ApplicationError.VersionConflict => (AdminAuditResult.VersionConflict, "VersionConflict"),
                     ApplicationError.NotFound => (AdminAuditResult.NotFound, "NotFound"),
                     ApplicationError.InvalidTransition => (AdminAuditResult.Failed, "InvalidTransition"),
+                    ApplicationError.ActivationNotReady => (AdminAuditResult.Conflict, "ActivationNotReady"),
                     ApplicationError.CryptoFailure => (AdminAuditResult.Failed, "CryptoFailure"),
                     ApplicationError.StorageFailure when result.Outcome == StorageOutcome.Unknown => (AdminAuditResult.OutcomeUnknown, "StorageUnknown"),
                     _ => (AdminAuditResult.Failed, "StorageFailure"),

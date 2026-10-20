@@ -1,4 +1,4 @@
-using AccessGateway.Identity.Persistence;
+﻿using AccessGateway.Identity.Persistence;
 using AccessGateway.Identity.Protection;
 
 namespace AccessGateway.Identity.Application;
@@ -289,6 +289,7 @@ public sealed class IdentityService : IIdentityService
             StoreError.IdempotencyReplay => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotentReplay),
             StoreError.IdempotencyKeyConflict => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotencyKeyConflict),
             StoreError.InvitationUnavailable => IdentityResult<IdentityView>.Failed(ApplicationError.InvitationUnavailable),
+            StoreError.ActivationNotReady => IdentityResult<IdentityView>.NotReady(r.PendingSteps),
             StoreError.ProvisioningConflict => IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.NotApplied), // transação desfeita inteira
             _ => IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.Unknown),
         };

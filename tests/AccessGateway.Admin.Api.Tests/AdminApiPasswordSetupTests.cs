@@ -501,7 +501,7 @@ public class AdminApiPasswordSetupTests(CreateFixture f) : IClassFixture<CreateF
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, await Err(invite, sql));
         foreach (var (name, ds) in new[] { ("agw_api", api), ("agw_api_ro", ro) })
         {
-            foreach (var sql in new[] { "SELECT count(*) FROM identity.password_setups", "INSERT INTO identity.password_setups (setup_id, person_id, token_hash, expires_at) VALUES (gen_random_uuid(), gen_random_uuid(), decode(repeat('ab', 32), 'hex'), now())", "UPDATE identity.password_setups SET state = 'Pending'", "DELETE FROM identity.password_setups" })
+            foreach (var sql in new[] { name == "agw_api" ? "SELECT token_hash FROM identity.password_setups" : "SELECT count(*) FROM identity.password_setups", "INSERT INTO identity.password_setups (setup_id, person_id, token_hash, expires_at) VALUES (gen_random_uuid(), gen_random_uuid(), decode(repeat('ab', 32), 'hex'), now())", "UPDATE identity.password_setups SET state = 'Pending'", "DELETE FROM identity.password_setups" })
                 Assert.True(PostgresErrorCodes.InsufficientPrivilege == await Err(ds, sql), $"{name}: {sql}");
         }
 
@@ -518,6 +518,7 @@ public class AdminApiPasswordSetupTests(CreateFixture f) : IClassFixture<CreateF
 
         Assert.Equal(["attempts", "claimed_at", "configured_at", "last_code", "reconciliation_at", "state"], await Strings("SELECT column_name FROM information_schema.column_privileges WHERE grantee = 'agw_invite' AND table_name = 'password_setups' AND privilege_type = 'UPDATE' ORDER BY 1"));
         Assert.Equal(["expires_at", "person_id", "setup_id", "token_hash"], await Strings("SELECT column_name FROM information_schema.column_privileges WHERE grantee = 'agw_invite' AND table_name = 'password_setups' AND privilege_type = 'INSERT' ORDER BY 1"));
+        Assert.Equal(["person_id", "state"], await Strings("SELECT column_name FROM information_schema.column_privileges WHERE grantee = 'agw_api' AND table_name = 'password_setups' ORDER BY 1")); // T09.7.4: só a conferência da ativação
         Assert.Empty(await Strings("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee IN ('agw_api', 'agw_api_ro', 'agw_worker', 'agw_monitor', 'PUBLIC') AND table_name = 'password_setups'"));
     }
 

@@ -279,4 +279,33 @@ public class PasswordSetupTests
         await IdentityDatabase.MigrateAsync(db.DataSource);
         Assert.Equal(1, await db.ScalarAsync<long>("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'identity' AND table_name = 'password_setups'"));
     }
+
+    [PgFact]
+    public async Task Ativacao_de_identidade_por_convite_confere_as_etapas_na_mesma_transacao_e_nao_deixa_rastro_quando_recusa()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var (person, hash) = await Accept(db, "ativa.um");
+        ProvisioningIntent Intent(long v) => new(Guid.NewGuid(), ProvisioningKind.SetAccessState);
+        var notReady = await db.Store.SetStatusAsync(person, 1, IdentityStatus.Active, default, Intent(2));
+        Assert.Equal(StoreError.ActivationNotReady, notReady.Error);
+        Assert.Equal(["directoryAccount", "initialPassword"], notReady.PendingSteps);
+        await MarkCreated(db, person);
+        Assert.Equal(["initialPassword"], (await db.Store.SetStatusAsync(person, 1, IdentityStatus.Active, default, Intent(2))).PendingSteps);
+        var store = Store(db);
+        var claim = await store.ClaimAsync(hash);
+        Assert.True(await store.MarkReconciliationAsync(claim.SetupId, "OutcomeUnknown"));
+        Assert.Equal(["initialPasswordReconciliation"], (await db.Store.SetStatusAsync(person, 1, IdentityStatus.Active, default, Intent(2))).PendingSteps);
+        Assert.Equal(("Pending:1", 0L), (await db.ScalarAsync<string>($"SELECT status || ':' || version FROM identity.identities WHERE id = '{person}'"), await db.ScalarAsync<long>($"SELECT count(*) FROM identity.provisioning_operations WHERE person_id = '{person}' AND kind = 'SetAccessState'")));
+
+        var (ok, okHash) = await Accept(db, "ativa.dois");
+        await MarkCreated(db, ok);
+        var c2 = await store.ClaimAsync(okHash);
+        Assert.True(await store.CompleteAsync(c2.SetupId, AdminAuditEntry.TryCreate("system:password-setup", ok.ToString("D"), AdminAuditOperation.SetPassword, "c")!));
+        var done = await db.Store.SetStatusAsync(ok, 1, IdentityStatus.Active, default, Intent(2));
+        Assert.True(done.Succeeded);
+
+        var plain = Fake.Identity(username: "sem.convite", email: "sem.convite@example.test"); // sem convite nem credencial: regras anteriores
+        Assert.True((await db.Store.AddAsync(plain, Fake.Protected(), default)).Succeeded);
+        Assert.True((await db.Store.SetStatusAsync(plain.PersonId, 1, IdentityStatus.Active, default, Intent(2))).Succeeded);
+    }
 }

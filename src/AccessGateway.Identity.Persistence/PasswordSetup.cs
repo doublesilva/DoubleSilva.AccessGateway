@@ -1,4 +1,4 @@
-using Npgsql;
+﻿using Npgsql;
 
 namespace AccessGateway.Identity.Persistence;
 
@@ -198,5 +198,39 @@ public sealed class PasswordSetupStore(NpgsqlDataSource dataSource)
         cmd.Parameters.AddWithValue("c", code);
         cmd.Parameters.AddWithValue("f", from);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+}
+
+/// <summary>
+/// Pré-requisitos da ativação de identidades criadas por convite (T09.7.4). Uma identidade é "por convite" se um convite foi consumido para ela OU se existe
+/// autorização de senha para ela. Os nomes das etapas são fixos e gerais: nunca token, hash, estado interno do LDAP nem dado pessoal.
+/// </summary>
+internal static class ActivationReadiness
+{
+    public const string Invitation = "invitation";
+    public const string DirectoryAccount = "directoryAccount";
+    public const string InitialPassword = "initialPassword";
+    public const string InitialPasswordReconciliation = "initialPasswordReconciliation";
+
+    /// <summary>Lista vazia = pode ativar (inclusive identidades que não vieram de convite, que seguem as regras anteriores).</summary>
+    public static async Task<IReadOnlyList<string>> PendingStepsAsync(NpgsqlTransaction tx, Guid personId, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM identity.invitations WHERE consumed_person_id = @p), "
+            + "(SELECT s.state FROM identity.password_setups s WHERE s.person_id = @p), "
+            + "EXISTS (SELECT 1 FROM identity.provisioning_operations o WHERE o.person_id = @p AND o.kind = 'CreateUser' AND o.state = 'Succeeded')", tx.Connection, tx);
+        cmd.Parameters.AddWithValue("p", personId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        await r.ReadAsync(ct);
+        var linked = r.GetBoolean(0);
+        var password = r.IsDBNull(1) ? null : r.GetString(1);
+        var created = r.GetBoolean(2);
+        if (!linked && password is null) return []; // não nasceu de convite
+        var pending = new List<string>();
+        if (!linked) pending.Add(Invitation); // credencial de senha sem convite consumido para esta pessoa: inconsistente, não ativa
+        if (!created) pending.Add(DirectoryAccount);
+        if (password == PasswordSetupStates.ReconciliationRequired) pending.Add(InitialPasswordReconciliation);
+        else if (password != PasswordSetupStates.PasswordConfigured) pending.Add(InitialPassword);
+        return pending;
     }
 }

@@ -1,4 +1,4 @@
-using AccessGateway.Identity.Persistence;
+﻿using AccessGateway.Identity.Persistence;
 namespace AccessGateway.Identity.Application;
 
 /// <summary>Categoria estável do resultado de uma operação. Nunca carrega dado pessoal nem texto de exceção.</summary>
@@ -37,6 +37,9 @@ public enum ApplicationError
 
     /// <summary>O convite informado não está ativo (ou o e-mail não é o dele): nada foi gravado e o convite não foi consumido.</summary>
     InvitationUnavailable,
+
+    /// <summary>Identidade criada por convite sem os pré-requisitos da ativação (ver <see cref="IdentityResult{T}.PendingSteps"/>): nada foi alterado.</summary>
+    ActivationNotReady,
 }
 
 /// <summary>O que se sabe sobre o efeito de uma operação que falhou por armazenamento.</summary>
@@ -55,8 +58,9 @@ public sealed class IdentityResult<T>
 {
     private readonly T? _value;
 
-    private IdentityResult(T? value, ApplicationError error, IReadOnlyList<IdentityError> validation, IReadOnlyList<IdentityField> conflicts, StorageOutcome outcome)
+    private IdentityResult(T? value, ApplicationError error, IReadOnlyList<IdentityError> validation, IReadOnlyList<IdentityField> conflicts, StorageOutcome outcome, IReadOnlyList<string>? pending = null)
     {
+        PendingSteps = pending ?? [];
         _value = value;
         Error = error;
         ValidationErrors = validation;
@@ -74,6 +78,9 @@ public sealed class IdentityResult<T>
 
     public StorageOutcome Outcome { get; }
 
+    /// <summary>Etapas gerais pendentes (só para <see cref="ApplicationError.ActivationNotReady"/>); nomes fixos, sem segredo.</summary>
+    public IReadOnlyList<string> PendingSteps { get; }
+
     public T Value => Succeeded ? _value! : throw new InvalidOperationException($"Operação sem sucesso: {Error}.");
 
     internal static IdentityResult<T> Ok(T value) => new(value, ApplicationError.None, [], [], StorageOutcome.NotApplicable);
@@ -81,6 +88,8 @@ public sealed class IdentityResult<T>
     internal static IdentityResult<T> Invalid(IReadOnlyList<IdentityError> errors) => new(default, ApplicationError.Validation, errors, [], StorageOutcome.NotApplicable);
 
     internal static IdentityResult<T> Conflicted(IReadOnlyList<IdentityField> fields) => new(default, ApplicationError.Conflict, [], fields, StorageOutcome.NotApplicable);
+
+    internal static IdentityResult<T> NotReady(IReadOnlyList<string> pending) => new(default, ApplicationError.ActivationNotReady, [], [], StorageOutcome.NotApplicable, pending);
 
     internal static IdentityResult<T> Failed(ApplicationError error, StorageOutcome outcome = StorageOutcome.NotApplicable) => new(default, error, [], [], outcome);
 

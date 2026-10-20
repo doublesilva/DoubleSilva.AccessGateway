@@ -464,7 +464,7 @@ public class AdminApiInvitationTests(CreateFixture f) : IClassFixture<CreateFixt
         }
 
         Assert.Equal(["INSERT"], await Strings("SELECT DISTINCT privilege_type FROM information_schema.role_table_grants WHERE grantee = 'agw_api' AND table_name = 'invitations' ORDER BY 1"));
-        Assert.Equal(new[] { "created_at", "consumed_at", "email", "expires_at", "invitation_id", "inviter_issuer", "inviter_subject", "revoked_at" }.Order(), (await Strings("SELECT column_name FROM information_schema.column_privileges WHERE grantee = 'agw_api' AND table_name = 'invitations' AND privilege_type = 'SELECT' ORDER BY 1")).Order()); // sem token_hash
+        Assert.Equal(new[] { "created_at", "consumed_at", "consumed_person_id", "email", "expires_at", "invitation_id", "inviter_issuer", "inviter_subject", "revoked_at" }.Order(), (await Strings("SELECT column_name FROM information_schema.column_privileges WHERE grantee = 'agw_api' AND table_name = 'invitations' AND privilege_type = 'SELECT' ORDER BY 1")).Order()); // sem token_hash
         Assert.Empty(await Strings("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee IN ('agw_api_ro', 'agw_worker', 'agw_monitor', 'PUBLIC') AND table_name = 'invitations'"));
         Assert.Equal(["SELECT"], await Strings("SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee = 'agw_api_ro' AND table_name = 'invitations_for_admin_read'"));
     }

@@ -87,7 +87,9 @@ GRANT INSERT, SELECT ON identity.admin_idempotency_keys TO agw_api;
 -- ativo e limite diário na transação da criação. Sem UPDATE/DELETE/TRUNCATE (gatilho também recusa). agw_api_ro: SELECT SOMENTE na visão invitations_for_admin_read (sem
 -- token_hash), nunca na tabela. agw_worker, agw_monitor e PUBLIC: nenhum privilégio. (A aceitação do convite exigirá, em tarefa futura, um papel próprio com UPDATE de consumed_at.)
 GRANT INSERT ON identity.invitations TO agw_api;
-GRANT SELECT (invitation_id, email, inviter_issuer, inviter_subject, created_at, expires_at, consumed_at, revoked_at) ON identity.invitations TO agw_api;
+GRANT SELECT (invitation_id, email, inviter_issuer, inviter_subject, created_at, expires_at, consumed_at, revoked_at, consumed_person_id) ON identity.invitations TO agw_api;
+-- T09.7.4: a ativação confere, na mesma transação, se a identidade veio de convite e em que etapa está (somente person_id e state; nunca token_hash)
+GRANT SELECT (person_id, state) ON identity.password_setups TO agw_api;
 GRANT SELECT ON identity.invitations_for_admin_read TO agw_api_ro;
 
 -- ===== T09.7.2 — aceitação pública de convites =====

@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
@@ -78,18 +78,25 @@ public enum StoreError
 
     /// <summary>O convite não está ativo (inexistente, expirado, revogado, consumido) ou o e-mail não é o dele: nada foi gravado.</summary>
     InvitationUnavailable,
+
+    /// <summary>T09.7.4 — identidade criada por convite sem os pré-requisitos da ativação (ver <see cref="StoreResult{T}.PendingSteps"/>): nada foi gravado.</summary>
+    ActivationNotReady,
 }
 
 public sealed class StoreResult<T>
 {
     private readonly T? _value;
 
-    private StoreResult(T? value, StoreError error, IReadOnlyList<IdentityField> fields)
+    private StoreResult(T? value, StoreError error, IReadOnlyList<IdentityField> fields, IReadOnlyList<string>? pending = null)
     {
         _value = value;
         Error = error;
         ConflictFields = fields;
+        PendingSteps = pending ?? [];
     }
+
+    /// <summary>Etapas gerais pendentes (só para <see cref="StoreError.ActivationNotReady"/>): nomes fixos, sem segredo nem dado pessoal.</summary>
+    public IReadOnlyList<string> PendingSteps { get; }
 
     public bool Succeeded => Error == StoreError.None;
 
@@ -103,6 +110,8 @@ public sealed class StoreResult<T>
     internal static StoreResult<T> Ok(T value) => new(value, StoreError.None, []);
 
     internal static StoreResult<T> Fail(StoreError error, params IdentityField[] fields) => new(default, error, fields);
+
+    internal static StoreResult<T> NotReady(IReadOnlyList<string> pending) => new(default, StoreError.ActivationNotReady, [], pending);
 
     public override string ToString() => Succeeded ? "ok" : $"{Error} [{string.Join(",", ConflictFields)}]";
 }
@@ -167,7 +176,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
     /// Grava a mudança e, se houver, a intenção de provisionamento NA MESMA transação PostgreSQL: ou as duas são confirmadas, ou nenhuma.
     /// Qualquer falha (inclusive exceção ao registrar a intenção) desfaz a mudança de identidade.
     /// </summary>
-    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null)
+    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null, bool requireInvitationReadiness = false)
     {
         var changed = db.ChangeTracker.HasChanges(); // edição sem diferença não gera UPDATE (nem nova versão): então também não gera intenção
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -193,6 +202,17 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
                 {
                     await tx.RollbackAsync(ct);
                     return StoreResult<StoredIdentity>.Fail(StoreError.InvitationUnavailable);
+                }
+            }
+
+            if (requireInvitationReadiness)
+            {
+                // T09.7.4: na MESMA transação da ativação; as etapas só avançam (estados terminais), então o que foi lido aqui não regride antes do commit
+                var pending = await ActivationReadiness.PendingStepsAsync((NpgsqlTransaction)tx.GetDbTransaction(), record.Id, ct);
+                if (pending.Count > 0)
+                {
+                    await tx.RollbackAsync(ct);
+                    return StoreResult<StoredIdentity>.NotReady(pending);
                 }
             }
 
@@ -307,13 +327,13 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
         if (record.Version != expectedVersion) return StoreResult<StoredIdentity>.Fail(StoreError.ConcurrencyConflict); // T09.6.5: versão antiga ⇒ conflito, mesmo que o estado desejado já tenha sido alcançado
         if (!HumanIdentity.IsAllowed(record.Status, to)) return StoreResult<StoredIdentity>.Fail(StoreError.InvalidTransition);
         record.Status = to;
-        return await SaveAsync(db, record, expectedVersion, intent, cancellationToken, audit);
+        return await SaveAsync(db, record, expectedVersion, intent, cancellationToken, audit, requireInvitationReadiness: to == IdentityStatus.Active);
     }
 
-    private static async Task<StoreResult<StoredIdentity>> SaveAsync(IdentityDbContext db, IdentityRecord record, long expectedVersion, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null)
+    private static async Task<StoreResult<StoredIdentity>> SaveAsync(IdentityDbContext db, IdentityRecord record, long expectedVersion, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, bool requireInvitationReadiness = false)
     {
         db.Entry(record).Property(x => x.Version).OriginalValue = expectedVersion; // UPDATE ... WHERE id = @id AND version = @esperada
-        return await SaveWithIntentAsync(db, record, intent, ct, audit);
+        return await SaveWithIntentAsync(db, record, intent, ct, audit, requireInvitationReadiness: requireInvitationReadiness);
     }
 
     private readonly record struct Failure(StoreError Error, IdentityField[] Fields)
