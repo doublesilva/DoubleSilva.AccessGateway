@@ -18,3 +18,9 @@ secrets/
 bin/
 obj/
 TestResults/
+
+# Frontend (Node)
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
