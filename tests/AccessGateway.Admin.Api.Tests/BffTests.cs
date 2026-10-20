@@ -358,7 +358,7 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.Equal(HttpStatusCode.OK, prov.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Get, "/api/admin/users?status=Qualquer", jar)).StatusCode); // erro da API repassado como está
         // nada além de /api/admin/users é encaminhado (nem convites, nem auditoria, nem as rotas públicas)
-        foreach (var p in new[] { "/api/admin/audit-events", "/api/admin/invitations/abc/revoke", "/api/admin/invitations/extra", "/api/invitations/accept", "/api/qualquer" })
+        foreach (var p in new[] { "/api/admin/audit-events/abc", "/api/admin/invitations/abc/revoke", "/api/admin/invitations/extra", "/api/invitations/accept", "/api/qualquer" })
             Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Get, p, jar)).StatusCode);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(browser, HttpMethod.Delete, $"/api/admin/users/{f.Lab.PersonId}", jar, tweak: r => r.Headers.Add("X-CSRF-Token", "x"))).StatusCode);
     }
@@ -581,7 +581,7 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
         var id = Guid.NewGuid();
         // fora da lista fechada: outros caminhos, ids que não são GUID, outros métodos
         foreach (var (m, p) in new[] { (HttpMethod.Get, $"/api/admin/invitations/{id}"), (HttpMethod.Get, "/api/admin/invitations/nao-guid/revoke"), (HttpMethod.Post, "/api/admin/invitations/nao-guid/revoke"),
-                                      (HttpMethod.Post, $"/api/admin/invitations/{id}/revoke/extra"), (HttpMethod.Post, $"/api/admin/invitations/{id}"), (HttpMethod.Get, "/api/admin/audit-events") })
+                                      (HttpMethod.Post, $"/api/admin/invitations/{id}/revoke/extra"), (HttpMethod.Post, $"/api/admin/invitations/{id}"), (HttpMethod.Get, $"/api/admin/audit-events/{id}") })
         {
             var r = await Send(browser, m, p, jar, tweak: Csrf(csrf));
             Assert.True(r.StatusCode == HttpStatusCode.NotFound, $"{m} {p}: {(int)r.StatusCode}");
@@ -632,6 +632,71 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
         Assert.Contains("outcome-unknown", await res.Content.ReadAsStringAsync()); // o BFF não repete: nenhuma segunda tentativa automática
         Assert.Equal(before + 2, await Count("SELECT count(*) FROM identity.invitations"));
+    }
+
+    // ---------- T09.8.3: auditoria ----------
+
+    [LabFact]
+    public async Task Auditoria_atravessa_o_BFF_somente_por_GET_com_filtros_e_sem_dados_pessoais()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/admin/audit-events", new Jar())).StatusCode); // anônimo
+        var (jar, csrf) = await SignedIn(browser);
+        var email = NewInviteEmail();
+        var created = await Send(browser, HttpMethod.Post, "/api/admin/invitations", jar, new { email }, Csrf(csrf)); // gera um evento de auditoria
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var token = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("token").GetString()!;
+
+        var list = await Send(browser, HttpMethod.Get, "/api/admin/audit-events?operation=CreateInvitation&result=Succeeded&page=1&pageSize=5", jar);
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        Assert.Contains("no-store", list.Headers.CacheControl!.ToString());
+        var body = await list.Content.ReadAsStringAsync();
+        var j = JsonDocument.Parse(body).RootElement;
+        Assert.True(j.GetProperty("totalCount").GetInt64() >= 1);
+        foreach (var item in j.GetProperty("items").EnumerateArray())
+        {
+            Assert.Equal(["actorIssuer", "actorSubject", "confirmedChange", "correlationId", "errorCode", "eventId", "occurredAt", "operation", "personId", "result"], item.EnumerateObject().Select(x => x.Name).Order(StringComparer.Ordinal).ToArray());
+            Assert.Equal(("CreateInvitation", "Succeeded"), (item.GetProperty("operation").GetString()!, item.GetProperty("result").GetString()!));
+        }
+
+        foreach (var secret in new[] { email, token, token[5..], "cpf", "fullName" }) Assert.DoesNotContain(secret, body, StringComparison.OrdinalIgnoreCase);
+        var actor = j.GetProperty("items")[0];
+        var byActor = await Send(browser, HttpMethod.Get, $"/api/admin/audit-events?actorIssuer={Uri.EscapeDataString(actor.GetProperty("actorIssuer").GetString()!)}&actorSubject={Uri.EscapeDataString(actor.GetProperty("actorSubject").GetString()!)}&from=2020-01-01T00:00:00Z&through=2020-12-31T23:59:59Z", jar);
+        Assert.Equal(HttpStatusCode.OK, byActor.StatusCode); // período antigo: sem eventos, mas filtro aceito
+        Assert.Equal(0, JsonDocument.Parse(await byActor.Content.ReadAsStringAsync()).RootElement.GetProperty("totalCount").GetInt64());
+        // consultas inválidas são recusadas pela API (400), não viram "histórico vazio"
+        foreach (var bad in new[] { "operation=Nada", "pageSize=101", "actorIssuer=https%3A%2F%2Fx", "from=2019-12-31T00:00:00Z", "from=2024-01-01", "personId=nao-guid", "texto=livre" })
+        {
+            var r = await Send(browser, HttpMethod.Get, $"/api/admin/audit-events?{bad}", jar);
+            Assert.True(r.StatusCode == HttpStatusCode.BadRequest, $"{bad}: {(int)r.StatusCode}");
+        }
+
+        // somente leitura: nenhum método de alteração passa (nem com CSRF válido) e nada é gravado
+        var total = await Count("SELECT count(*) FROM identity.admin_audit_events");
+        foreach (var m in new[] { HttpMethod.Post, HttpMethod.Put, HttpMethod.Delete, HttpMethod.Patch })
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(browser, m, "/api/admin/audit-events", jar, body: "{}", tweak: Csrf(csrf))).StatusCode);
+        Assert.Equal(total, await Count("SELECT count(*) FROM identity.admin_audit_events"));
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Get, $"/api/admin/audit-events/{Guid.NewGuid()}", jar)).StatusCode);
+        var logs = string.Join('\n', bff.Logs.Lines);
+        foreach (var secret in new[] { email, token, csrf }) Assert.DoesNotContain(secret, logs);
+    }
+
+    [LabFact]
+    public async Task Limite_de_leitura_da_auditoria_e_repassado_com_Retry_After()
+    {
+        var cfg = f.Lab.Config();
+        cfg["AdminApi:RateLimiting:ReadPermitLimit"] = "2";
+        await using var limited = f.Lab.Factory(cfg);
+        await using var bff = NewBff(limited);
+        using var browser = Browser(bff);
+        var (jar, _) = await SignedIn(browser);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/admin/audit-events", jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/admin/audit-events", jar)).StatusCode);
+        var blocked = await Send(browser, HttpMethod.Get, "/api/admin/audit-events", jar);
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        Assert.NotNull(blocked.Headers.RetryAfter);
     }
 
     [LabFact]

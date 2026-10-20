@@ -18,6 +18,27 @@ export function SelectField({ label, children, ...rest }: { label: string; child
   );
 }
 
+/** Diálogo informativo (somente leitura): role=dialog, foco preso, Esc fecha, foco volta ao disparador. */
+export function DetailDialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  const titleId = useId();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    return () => previous?.focus();
+  }, []);
+
+  return (
+    <div className="agw-overlay">
+      <div className="agw-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } else if (e.key === 'Tab') { e.preventDefault(); closeRef.current?.focus(); } }}>
+        <h2 id={titleId} className="agw-dialog-title">{title}</h2>
+        <div className="agw-dialog-body">{children}</div>
+        <div className="agw-dialog-actions"><button ref={closeRef} type="button" className="agw-btn agw-btn-primary" onClick={onClose}>Fechar</button></div>
+      </div>
+    </div>
+  );
+}
+
 /** Diálogo de confirmação acessível (role=dialog, foco preso no diálogo, Esc cancela, foco volta ao disparador). */
 export function ConfirmDialog({ title, children, confirmLabel, busy, onConfirm, onCancel }: { title: string; children: ReactNode; confirmLabel: string; busy?: boolean; onConfirm: () => void; onCancel: () => void }) {
   const titleId = useId();

@@ -27,6 +27,7 @@ function mockAdmin() {
     create: vi.fn<AdminApi['create']>(),
     update: vi.fn<AdminApi['update']>(),
     setStatus: vi.fn<AdminApi['setStatus']>(),
+    listAudit: vi.fn<AdminApi['listAudit']>(async () => ok({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 })),
     listInvitations: vi.fn<AdminApi['listInvitations']>(async () => ok(pageOf([inv()]))),
     createInvitation: vi.fn<AdminApi['createInvitation']>(async (i) => ok({ invitationId: ID1, email: i.email, createdAt: '2030-01-01T10:00:00Z', expiresAt: '2030-01-04T10:00:00Z', token: TOKEN })),
     revokeInvitation: vi.fn<AdminApi['revokeInvitation']>(async (id) => ok({ invitationId: id, changed: true, revokedAt: '2030-01-02T10:00:00Z' })),

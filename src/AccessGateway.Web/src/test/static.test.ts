@@ -35,14 +35,24 @@ describe('proteção de credenciais no código-fonte', () => {
     }
   });
 
-  it('a área administrativa só fala com o BFF de mesma origem (/bff, /api/admin/users e /api/admin/invitations) e os comandos levam CSRF', () => {
+  it('a área administrativa só fala com o BFF de mesma origem (/bff, /api/admin/users, /api/admin/invitations e /api/admin/audit-events) e os comandos levam CSRF', () => {
     const api = read('src/api/admin.ts');
     const paths = [...api.matchAll(/['`](\/(?:bff|api)\/[^'`?$]*)/g)].map((m) => m[1]!.replace(/\/$/, ''));
-    for (const p of paths) expect(p, p).toMatch(/^\/(bff\/(user|logout)|api\/admin\/(users|invitations))/);
+    for (const p of paths) expect(p, p).toMatch(/^\/(bff\/(user|logout)|api\/admin\/(users|invitations|audit-events))/);
     expect(api).toContain("credentials: 'same-origin'");
     expect(api).toContain("'X-CSRF-Token'");
     expect(api).toContain("'Idempotency-Key'");
-    expect(api).not.toMatch(/api\/admin\/(audit|invitations\/\$\{[^}]*\}\/(?!revoke))/); // nada além de listar/criar/revogar convites
+    expect(api).not.toMatch(/api\/admin\/(invitations\/\$\{[^}]*\}\/(?!revoke))/); // nada além de listar/criar/revogar convites
+  });
+
+  it('a auditoria é somente leitura: um único GET, sem corpo, sem exportação e sem armazenamento', () => {
+    const api = read('src/api/admin.ts');
+    const audit = api.slice(api.indexOf('async listAudit'), api.indexOf('async listInvitations'));
+    expect(audit).toContain("call('GET', `/api/admin/audit-events?");
+    expect(audit).not.toMatch(/'(POST|PUT|PATCH|DELETE)'|csrf|body:/);
+    expect(api.match(/audit-events/g)?.length).toBe(1);
+    const page = read('src/admin/AuditPage.tsx');
+    expect(page).not.toMatch(/Blob|createObjectURL|download=|localStorage|sessionStorage|navigator\.clipboard|window\.print|URLSearchParams|history\./i);
   });
 
   it('o token do convite só é mantido em estado React e nunca é gravado, enviado de novo ou registrado', () => {

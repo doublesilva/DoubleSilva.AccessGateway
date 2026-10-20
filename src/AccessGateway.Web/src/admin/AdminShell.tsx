@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { AdminApi, Session } from '../api/admin';
 import { Alert, Button, Card } from '../components/ui';
 import { Link, navigate, usePath } from '../lib/router';
+import { AuditPage } from './AuditPage';
 import { CreateInvitationPage } from './CreateInvitationPage';
 import { CreateUserPage } from './CreateUserPage';
 import { InvitationsPage } from './InvitationsPage';
@@ -102,6 +103,7 @@ export function AdminShell({ api, goToLogin = (url: string) => window.location.a
   else if (segs[1] === 'usuarios' && segs.length === 3) page = <UserDetailPage id={segs[2]!} />;
   else if (segs[1] === 'convites' && segs.length === 2) page = <InvitationsPage />;
   else if (segs[1] === 'convites' && segs[2] === 'novo' && segs.length === 3) page = <CreateInvitationPage />;
+  else if (segs[1] === 'auditoria' && segs.length === 2) page = <AuditPage />;
   else if (segs.length === 1) page = <Redirect to="/admin/usuarios" />;
   else page = <NotFoundAdmin />;
 
@@ -117,6 +119,7 @@ export function AdminShell({ api, goToLogin = (url: string) => window.location.a
         <nav id="agw-nav" className={`agw-nav${menuOpen ? ' agw-nav-open' : ''}`} aria-label="Principal">
           <Link to="/admin/usuarios" className="agw-nav-link" aria-current={segs[1] === 'usuarios' ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Usuários</Link>
           <Link to="/admin/convites" className="agw-nav-link" aria-current={segs[1] === 'convites' ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Convites</Link>
+          <Link to="/admin/auditoria" className="agw-nav-link" aria-current={segs[1] === 'auditoria' ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Auditoria</Link>
         </nav>
         <main className="agw-content">{page}</main>
       </div>

@@ -184,6 +184,9 @@ namespace AccessGateway.Web.Bff
                 await Forward(http, clients, lf, "GET", "POST", "PUT"));
             app.Map("/api/admin/invitations", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
                 await Forward(http, clients, lf, "GET", "POST"));
+            //   auditoria (T09.8.3): SOMENTE GET /api/admin/audit-events (consulta; não existe rota de alteração ou exclusão)
+            app.Map("/api/admin/audit-events", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
+                await Forward(http, clients, lf, "GET"));
             app.Map("/api/admin/invitations/{id:guid}/revoke", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
                 await Forward(http, clients, lf, "POST"));
             app.Map("/api/{**rest}", () => Problem(404, "not-found", "Recurso inexistente."));

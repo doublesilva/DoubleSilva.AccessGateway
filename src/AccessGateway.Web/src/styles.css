@@ -190,6 +190,7 @@ body {
 .agw-dl dt { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
 .agw-dl dd { margin: 0; overflow-wrap: anywhere; }
 .agw-steps { margin: 6px 0 8px; padding-left: 20px; }
+.agw-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; overflow-wrap: anywhere; }
 .agw-linkbox { margin: 8px 0 16px; }
 .agw-linkbox .agw-input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
 .agw-copystatus { color: var(--muted); font-size: 0.9rem; }
@@ -212,6 +213,9 @@ body {
   .agw-identity { max-width: 24rem; }
   .agw-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; }
   .agw-filters > :first-child { grid-column: 1 / -1; }
+  .agw-filters-audit { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .agw-filters-audit > :first-child { grid-column: auto; }
+  .agw-filters-audit > .agw-actions { grid-column: 1 / -1; }
   .agw-filters .agw-btn { width: auto; justify-self: start; margin-bottom: 16px; }
   .agw-table thead { position: static; width: auto; height: auto; overflow: visible; clip: auto; }
   .agw-table tr { display: table-row; border: 0; padding: 0; margin: 0; background: transparent; }

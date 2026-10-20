@@ -6,6 +6,33 @@ export const STATUS_LABEL: Record<UserStatus, string> = { Pending: 'Pendente', A
 
 export const INVITATION_LABEL: Record<string, string> = { Pending: 'Pendente', Consumed: 'Utilizado', Expired: 'Expirado', Revoked: 'Revogado' };
 
+export const AUDIT_OPERATION: Record<string, string> = {
+  CreateUser: 'Cadastro de usuário',
+  UpdateUser: 'Edição de usuário',
+  ActivateUser: 'Ativação de usuário',
+  DisableUser: 'Desativação de usuário',
+  CreateInvitation: 'Criação de convite',
+  AcceptInvitation: 'Aceitação de convite',
+  SetPassword: 'Definição de senha inicial',
+  RevokeInvitation: 'Revogação de convite',
+};
+
+export const AUDIT_RESULT: Record<string, { label: string; tone: 'success' | 'neutral' | 'warning' | 'danger' | 'info' }> = {
+  Succeeded: { label: 'Concluída', tone: 'success' },
+  NoChanges: { label: 'Sem alteração', tone: 'neutral' },
+  ValidationRejected: { label: 'Dados recusados', tone: 'warning' },
+  Conflict: { label: 'Conflito', tone: 'warning' },
+  VersionConflict: { label: 'Conflito de versão', tone: 'warning' },
+  NotFound: { label: 'Não encontrado', tone: 'neutral' },
+  Failed: { label: 'Falhou', tone: 'danger' },
+  OutcomeUnknown: { label: 'Resultado desconhecido', tone: 'danger' },
+};
+
+/** Tipo conhecido ⇒ português; desconhecido ⇒ o valor original, sem tradução inventada. */
+export const auditOperationLabel = (op: string): string => AUDIT_OPERATION[op] ?? op;
+
+export const auditResultLabel = (r: string): string => AUDIT_RESULT[r]?.label ?? r;
+
 export const STATUS_HELP: Record<UserStatus, string> = {
   Pending: 'Cadastro ainda não ativado.',
   Active: 'Ativação registrada pelo administrador.',

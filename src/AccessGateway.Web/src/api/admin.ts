@@ -43,6 +43,24 @@ export type CreateInput = { username: string; fullName: string; email: string; c
 
 export type UpdateInput = { expectedVersion: number; fullName?: string; email?: string; cpf?: string; phone?: string | null };
 
+export type AuditEvent = {
+  eventId: string;
+  occurredAt: string;
+  actorIssuer: string;
+  actorSubject: string;
+  personId: string | null;
+  operation: string;
+  result: string;
+  correlationId: string;
+  errorCode: string | null;
+  confirmedChange: boolean;
+};
+
+export type AuditPage = { items: AuditEvent[]; page: number; pageSize: number; totalCount: number; totalPages: number };
+
+/** Filtros suportados pela API. `from`/`through` já em ISO 8601 com UTC explícito (Z). Emissor e subject sempre juntos. */
+export type AuditQuery = { personId?: string; actorIssuer?: string; actorSubject?: string; operation?: string; result?: string; from?: string; through?: string; page: number; pageSize: number };
+
 export type StatusResult = { user: AdminUser; changed: boolean };
 
 export type AdminError =
@@ -78,6 +96,7 @@ export interface AdminApi {
   create(input: CreateInput, idempotencyKey: string, csrf: string): Promise<Result<{ user: AdminUser; replayed: boolean }>>;
   update(id: string, input: UpdateInput, csrf: string): Promise<Result<StatusResult>>;
   setStatus(id: string, action: 'activate' | 'disable', expectedVersion: number, csrf: string): Promise<Result<StatusResult>>;
+  listAudit(q: AuditQuery, signal?: AbortSignal): Promise<Result<AuditPage>>;
   listInvitations(q: InvitationQuery, signal?: AbortSignal): Promise<Result<InvitationPage>>;
   createInvitation(input: { email: string; validityHours: number }, csrf: string): Promise<Result<CreatedInvitation>>;
   revokeInvitation(id: string, csrf: string): Promise<Result<RevokeResult>>;
@@ -107,6 +126,13 @@ function toUser(j: Record<string, unknown>): AdminUser | null {
   const status = j.status;
   if (status !== 'Pending' && status !== 'Active' && status !== 'Disabled') return null;
   return { personId: j.personId, fullName: j.fullName, username: j.username, email: j.email, phone: typeof j.phone === 'string' ? j.phone : null, status, identityVersion: j.identityVersion };
+}
+
+function toAuditEvent(j: Record<string, unknown>): AuditEvent | null {
+  const s = (k: string) => (typeof j[k] === 'string' ? (j[k] as string) : null);
+  const eventId = s('eventId'), occurredAt = s('occurredAt'), actorIssuer = s('actorIssuer'), actorSubject = s('actorSubject'), operation = s('operation'), result = s('result'), correlationId = s('correlationId');
+  if (!eventId || !occurredAt || !actorIssuer || !actorSubject || !operation || !result || !correlationId) return null;
+  return { eventId, occurredAt, actorIssuer, actorSubject, personId: s('personId'), operation, result, correlationId, errorCode: s('errorCode'), confirmedChange: j.confirmedChange === true };
 }
 
 function toInvitation(j: Record<string, unknown>): Invitation | null {
@@ -253,6 +279,25 @@ export function createAdminApi(fetchImpl: typeof fetch = (...a) => fetch(...a)):
       if (r === 'network') return fail({ kind: 'network' });
       const user = r.res.status === 200 ? toUser(r.json) : null;
       return user ? { ok: true, data: { user, changed: r.json.changed === true } } : fail(r.res.status === 200 ? { kind: 'failed' } : failure(r.res, r.json));
+    },
+
+    async listAudit(q, signal) {
+      const p = new URLSearchParams();
+      if (q.personId) p.set('personId', q.personId);
+      if (q.actorIssuer && q.actorSubject) { p.set('actorIssuer', q.actorIssuer); p.set('actorSubject', q.actorSubject); }
+      if (q.operation) p.set('operation', q.operation);
+      if (q.result) p.set('result', q.result);
+      if (q.from) p.set('from', q.from);
+      if (q.through) p.set('through', q.through);
+      p.set('page', String(q.page));
+      p.set('pageSize', String(q.pageSize));
+      const r = await call('GET', `/api/admin/audit-events?${p.toString()}`, { signal });
+      if (r === 'network') return fail({ kind: 'network' });
+      if (r.res.status !== 200) return fail(failure(r.res, r.json));
+      const raw = Array.isArray(r.json.items) ? (r.json.items as Record<string, unknown>[]) : null;
+      const items = raw?.map(toAuditEvent);
+      if (!items || items.some((i) => i === null) || typeof r.json.totalCount !== 'number' || typeof r.json.totalPages !== 'number') return fail({ kind: 'failed' });
+      return { ok: true, data: { items: items as AuditEvent[], page: Number(r.json.page), pageSize: Number(r.json.pageSize), totalCount: r.json.totalCount, totalPages: r.json.totalPages } };
     },
 
     async listInvitations(q, signal) {

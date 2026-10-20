@@ -30,6 +30,7 @@ function mockAdmin(over: Partial<Record<keyof AdminApi, unknown>> = {}) {
     create: vi.fn<AdminApi['create']>(async () => ok({ user: user(), replayed: false })),
     update: vi.fn<AdminApi['update']>(async () => ok({ user: user({ identityVersion: 4 }), changed: true })),
     setStatus: vi.fn<AdminApi['setStatus']>(async () => ok({ user: user({ status: 'Active', identityVersion: 4 }), changed: true })),
+    listAudit: vi.fn<AdminApi['listAudit']>(async () => ok({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 })),
     listInvitations: vi.fn<AdminApi['listInvitations']>(async () => ok({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 })),
     createInvitation: vi.fn<AdminApi['createInvitation']>(async () => { throw new Error('não esperado'); }),
     revokeInvitation: vi.fn<AdminApi['revokeInvitation']>(async () => { throw new Error('não esperado'); }),
