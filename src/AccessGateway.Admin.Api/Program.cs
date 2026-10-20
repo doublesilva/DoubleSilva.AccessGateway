@@ -32,6 +32,60 @@ namespace AccessGateway.Admin.Api
     /// <summary>Resposta do cadastro: os sete campos públicos + o estado do provisionamento. Nunca CPF, HMAC, cifra ou chave.</summary>
     public sealed record CreatedUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion, string DirectoryProvisioning, string Message);
 
+    /// <summary>Resposta da edição: os sete campos públicos + se houve mudança e o estado da projeção. Nunca CPF, HMAC, cifra ou chave.</summary>
+    public sealed record UpdatedUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion, bool Changed, string DirectoryProvisioning, string Message);
+
+    /// <summary>
+    /// Corpo do PUT. Campos ausentes = manter. <c>phone</c>: ausente = manter, <c>null</c> = remover, texto = definir/substituir. Qualquer outra propriedade
+    /// (username, personId, status…) marca <see cref="ForbiddenField"/>: é recusada, não ignorada. As validações dos valores são do domínio.
+    /// </summary>
+    internal sealed class UpdateCommandBody
+    {
+        public string? FullName { get; private init; }
+
+        public string? Email { get; private init; }
+
+        public string? Cpf { get; private init; }
+
+        public PhoneInput? Phone { get; private init; }
+
+        public long? ExpectedVersion { get; private init; }
+
+        public bool ForbiddenField { get; private init; }
+
+        public static UpdateCommandBody? From(System.Text.Json.JsonElement root)
+        {
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+            string? name = null, email = null, cpf = null;
+            PhoneInput? phone = null;
+            long? version = null;
+            var forbidden = false;
+            foreach (var p in root.EnumerateObject())
+            {
+                switch (p.Name.ToLowerInvariant())
+                {
+                    case "fullname": name = Str(p.Value); break;
+                    case "email": email = Str(p.Value); break;
+                    case "cpf": cpf = Str(p.Value); break;
+                    case "phone": phone = p.Value.ValueKind == System.Text.Json.JsonValueKind.Null ? PhoneInput.Clear : PhoneInput.Set(Str(p.Value)); break;
+                    case "expectedversion": version = p.Value.ValueKind == System.Text.Json.JsonValueKind.Number && p.Value.TryGetInt64(out var n) ? n : 0; break;
+                    default: forbidden = true; break;
+                }
+            }
+
+            return new UpdateCommandBody { FullName = name, Email = email, Cpf = cpf, Phone = phone, ExpectedVersion = version, ForbiddenField = forbidden };
+
+            static string? Str(System.Text.Json.JsonElement e) => e.ValueKind switch
+            {
+                System.Text.Json.JsonValueKind.String => e.GetString(),
+                System.Text.Json.JsonValueKind.Null => null,
+                _ => "\u0000", // tipo errado: o domínio recusa o valor (400 de validação)
+            };
+        }
+
+        public override string ToString() => "UpdateCommandBody(***)";
+    }
+
     /// <summary>Carrega as chaves de CPF na partida: se estiverem ilegíveis/inválidas a API não sobe.</summary>
     internal sealed class CpfKeyStartupCheck(IServiceProvider services) : IHostedService
     {
@@ -195,6 +249,63 @@ namespace AccessGateway.Admin.Api
                     {
                         Status = 503, Title = "Resultado do cadastro desconhecido.", Type = "urn:accessgateway:problem:outcome-unknown",
                         Detail = "O cadastro pode ou não ter sido gravado. Não repita às cegas: consulte por username (GET /api/admin/users/by-username/{username}) para reconciliar.",
+                        Extensions = { ["outcome"] = "unknown" },
+                    }, statusCode: 503, contentType: "application/problem+json"),
+                    _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
+                };
+            });
+            users.MapPut("/{id}", async (string id, HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return Problem(400, "invalid-id", "Identificador inválido.");
+                UpdateCommandBody? parsed;
+                try
+                {
+                    http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = 8 * 1024;
+                    using var doc = await System.Text.Json.JsonDocument.ParseAsync(http.Request.Body, cancellationToken: ct);
+                    parsed = UpdateCommandBody.From(doc.RootElement);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    parsed = null; // JSON ilegível, corpo grande demais
+                }
+
+                if (parsed is null) return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                if (parsed.ForbiddenField) return Problem(400, "forbidden-field", "Campo não editável por este endpoint (username, personId e status são imutáveis aqui).");
+                if (parsed.ExpectedVersion is null or < 1) return Problem(400, "invalid-version", "expectedVersion é obrigatório e deve ser um inteiro positivo.");
+
+                var result = await svc.UpdateProfileAsync(new UpdateProfileCommand(personId, parsed.ExpectedVersion.Value, parsed.FullName, parsed.Email, parsed.Phone, parsed.Cpf), ct);
+                lf.CreateLogger("AdminApi").LogInformation("admin-update result={Result} outcome={Outcome}", result.Succeeded ? "Updated" : result.Error, result.Outcome); // sem dado pessoal nem identificador
+                if (result.Succeeded)
+                {
+                    var v = result.Value;
+                    var changed = v.Version != parsed.ExpectedVersion;
+                    return Results.Json(new UpdatedUserResponse(v.PersonId, v.FullName, v.Username, v.Email, v.Phone, v.Status.ToString(), v.Version, changed,
+                        changed ? "Pending" : "NotRequired",
+                        changed ? "Dados atualizados. Alterações que exigem projeção no LLDAP ainda dependem do processamento da outbox."
+                                : "Nenhuma alteração: os valores já estavam gravados. Nada foi enfileirado."));
+                }
+
+                return result.Error switch
+                {
+                    ApplicationError.Validation => Results.Json(new ProblemDetails
+                    {
+                        Status = 400, Title = "Dados inválidos.", Type = "urn:accessgateway:problem:validation",
+                        Extensions = { ["errors"] = result.ValidationErrors.Select(x => new { field = x.Field.ToString(), code = x.Code.ToString() }).ToArray() },
+                    }, statusCode: 400, contentType: "application/problem+json"),
+                    ApplicationError.NoChanges => Problem(400, "no-fields", "Informe ao menos um campo a alterar (fullName, email, phone ou cpf)."),
+                    ApplicationError.NotFound => Problem(404, "not-found", "Identidade não encontrada."),
+                    ApplicationError.Conflict => Results.Json(new ProblemDetails
+                    {
+                        Status = 409, Title = "E-mail ou CPF já cadastrado em outra identidade.", Type = "urn:accessgateway:problem:conflict",
+                        Extensions = { ["fields"] = result.ConflictFields.Select(x => x.ToString()).ToArray() },
+                    }, statusCode: 409, contentType: "application/problem+json"),
+                    ApplicationError.VersionConflict => Problem(409, "version-conflict", "A identidade foi alterada por outra operação (versão desatualizada). Consulte a versão atual e reaplique a edição; nada foi sobrescrito."),
+                    ApplicationError.CryptoFailure => Problem(503, "crypto-unavailable", "Proteção de dados indisponível. Nada foi gravado."),
+                    ApplicationError.StorageFailure when result.Outcome == StorageOutcome.NotApplied => Problem(503, "unavailable", "Serviço temporariamente indisponível. Nada foi alterado."),
+                    ApplicationError.StorageFailure => Results.Json(new ProblemDetails
+                    {
+                        Status = 503, Title = "Resultado da edição desconhecido.", Type = "urn:accessgateway:problem:outcome-unknown",
+                        Detail = "A edição pode ou não ter sido gravada. Não repita às cegas: consulte GET /api/admin/users/{id} e compare identityVersion com a versão esperada.",
                         Extensions = { ["outcome"] = "unknown" },
                     }, statusCode: 503, contentType: "application/problem+json"),
                     _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),

@@ -179,7 +179,8 @@ public class OutboxTests
         var cmd = new UpdateProfileCommand(v.PersonId, v.Version, FullName: "Nome Repetido");
         Assert.True((await lab.Service.UpdateProfileAsync(cmd)).Succeeded);
         Assert.Equal(ApplicationError.VersionConflict, (await lab.Service.UpdateProfileAsync(cmd with { FullName = "Outro Nome Qualquer" })).Error); // tentativa repetida com a versão antiga
-        Assert.True((await lab.Service.UpdateProfileAsync(cmd)).Succeeded); // edição idêntica ao que já está gravado: nada muda, nada é enfileirado
+        Assert.Equal(ApplicationError.VersionConflict, (await lab.Service.UpdateProfileAsync(cmd)).Error); // T09.6.4: edição idêntica ao gravado, mas com versão antiga, é conflito (antes era aceita como "sem mudança")
+        Assert.True((await lab.Service.UpdateProfileAsync(cmd with { ExpectedVersion = 2 })).Succeeded); // idêntica e com a versão atual: nada muda, nada é enfileirado
         Assert.Equal(2, await OpCount(lab));
 
         var id = ProvisioningIds.Intent(ProvisioningKind.UpdateUser, v.PersonId, 2).OperationId;

@@ -118,9 +118,9 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
     }
 
     [LabFact]
-    public async Task Apenas_leitura_nenhum_verbo_de_escrita_existe()
+    public async Task Nao_existe_exclusao_nem_patch_e_a_rota_de_um_usuario_nao_aceita_POST()
     {
-        foreach (var m in new[] { HttpMethod.Post, HttpMethod.Put, HttpMethod.Delete, HttpMethod.Patch })
+        foreach (var m in new[] { HttpMethod.Post, HttpMethod.Delete, HttpMethod.Patch }) // PUT existe desde a T09.6.4 (coberto em AdminApiUpdateTests)
         {
             var (status, _, _) = await Http.SendAsync(f.Client, Http.Req(m, ById, f.AdminToken));
             Assert.True((int)status is 404 or 405, $"{m} devolveu {(int)status}");

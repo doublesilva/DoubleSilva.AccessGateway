@@ -215,4 +215,32 @@ public class ConcurrencyTests
         Assert.Equal("k2027a", await lab.ScalarAsync<string>("SELECT cpf_key_id FROM identity.identities WHERE id = @id", ("id", fresh.PersonId)));
         Assert.Equal("k2026a", await lab.ScalarAsync<string>("SELECT cpf_key_id FROM identity.identities WHERE id = @id", ("id", created.PersonId)));
     }
+
+    // ---------- T09.6.4: versão conferida antes de "sem alterações" ----------
+
+    [PgFact]
+    public async Task Versao_antiga_e_conflito_mesmo_em_edicao_sem_campos_ou_identica_ao_gravado()
+    {
+        await using var lab = await Lab.CreateAsync();
+        var v1 = (await lab.Service.CreateAsync(Data.Command(cpf: Data.Cpf(4001)))).Value;
+        var v2 = (await lab.Service.UpdateProfileAsync(new UpdateProfileCommand(v1.PersonId, v1.Version, FullName: "Nome Atual Silva"))).Value;
+        var ops = await lab.ScalarAsync<long>("SELECT count(*) FROM identity.provisioning_operations");
+
+        // sem nenhum campo: versão antiga ⇒ conflito; versão atual ⇒ NoChanges; inexistente ⇒ NotFound
+        Assert.Equal(ApplicationError.VersionConflict, (await lab.Service.UpdateProfileAsync(new UpdateProfileCommand(v1.PersonId, v1.Version))).Error);
+        Assert.Equal(ApplicationError.NoChanges, (await lab.Service.UpdateProfileAsync(new UpdateProfileCommand(v1.PersonId, v2.Version))).Error);
+        Assert.Equal(ApplicationError.NotFound, (await lab.Service.UpdateProfileAsync(new UpdateProfileCommand(Guid.NewGuid(), 1))).Error);
+
+        // idêntica ao gravado (nome, e-mail, telefone e o MESMO CPF): versão antiga ⇒ conflito
+        var same = new UpdateProfileCommand(v1.PersonId, v1.Version, FullName: v2.FullName, Email: v2.Email, Phone: v2.Phone is null ? null : PhoneInput.Set(v2.Phone), Cpf: Data.Cpf(4001));
+        Assert.Equal(ApplicationError.VersionConflict, (await lab.Service.UpdateProfileAsync(same)).Error);
+
+        // idêntica com a versão atual: sucesso SEM nova versão, sem recifrar o CPF e sem operação
+        var cipherBefore = await lab.ScalarAsync<string>("SELECT encode(cpf_ciphertext, 'hex') FROM identity.identities");
+        var ok = await lab.Service.UpdateProfileAsync(same with { ExpectedVersion = v2.Version });
+        Assert.True(ok.Succeeded);
+        Assert.Equal(v2.Version, ok.Value.Version);
+        Assert.Equal(cipherBefore, await lab.ScalarAsync<string>("SELECT encode(cpf_ciphertext, 'hex') FROM identity.identities"));
+        Assert.Equal(ops, await lab.ScalarAsync<long>("SELECT count(*) FROM identity.provisioning_operations"));
+    }
 }

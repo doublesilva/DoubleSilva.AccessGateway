@@ -244,6 +244,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
         await using var db = NewContext();
         var record = await db.Identities.SingleOrDefaultAsync(x => x.Id == personId, cancellationToken);
         if (record is null) return StoreResult<StoredIdentity>.Fail(StoreError.NotFound);
+        if (record.Version != expectedVersion) return StoreResult<StoredIdentity>.Fail(StoreError.ConcurrencyConflict); // T09.6.4: versão antiga ⇒ conflito, mesmo que a edição seja idêntica ao gravado
         if (changes.FullName is not null) record.FullName = changes.FullName.Value;
         if (changes.Email is not null) record.Email = changes.Email.Value;
         if (changes.Phone is not null) record.Phone = changes.Phone.Value?.E164;

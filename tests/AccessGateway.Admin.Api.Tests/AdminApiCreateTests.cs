@@ -48,9 +48,9 @@ public sealed class CreateFixture : IAsyncLifetime
 [Collection("api-lab")]
 public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
 {
-    private static int _seq = 100;
+    internal static int _seq = 100;
 
-    private static string Cpf()
+    internal static string Cpf()
     {
         var rng = new Random(Interlocked.Increment(ref _seq) * 7919);
         var d = new char[11];
@@ -69,13 +69,13 @@ public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
         }
     }
 
-    private static object Body(string? username = null, string? email = null, string? cpf = null, string? name = "Pessoa Ficticia Teste", string? phone = "(51) 98888-0001")
+    internal static object Body(string? username = null, string? email = null, string? cpf = null, string? name = "Pessoa Ficticia Teste", string? phone = "(51) 98888-0001")
     {
         var n = Interlocked.Increment(ref _seq);
         return new { fullName = name, username = username ?? $"pessoa.t{n}", email = email ?? $"pessoa.t{n}@example.test", cpf = cpf ?? Cpf(), phone };
     }
 
-    private static HttpRequestMessage Post(object? body, string? token, string? raw = null, string contentType = "application/json")
+    internal static HttpRequestMessage Post(object? body, string? token, string? raw = null, string contentType = "application/json")
     {
         var r = new HttpRequestMessage(HttpMethod.Post, "/api/admin/users");
         if (token is not null) r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);

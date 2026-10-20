@@ -120,7 +120,21 @@ public sealed class IdentityService : IIdentityService
         ArgumentNullException.ThrowIfNull(command);
         var phone = command.Phone ?? PhoneInput.Keep;
         if (command.FullName is null && command.Email is null && command.Cpf is null && phone.Action == PhoneAction.Keep)
-            return IdentityResult<IdentityView>.Failed(ApplicationError.NoChanges);
+        {
+            // T09.6.4: a versão é conferida ANTES de concluir "sem alterações" (versão antiga ⇒ conflito, nunca NoChanges)
+            try
+            {
+                var current = await _store.GetAsync(command.PersonId, cancellationToken);
+                if (current is null) return IdentityResult<IdentityView>.Failed(ApplicationError.NotFound);
+                return current.Version != command.ExpectedVersion
+                    ? IdentityResult<IdentityView>.Failed(ApplicationError.VersionConflict)
+                    : IdentityResult<IdentityView>.Failed(ApplicationError.NoChanges);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                return IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.NotApplied); // só leitura: nada foi gravado
+            }
+        }
 
         // 1) validação de todos os campos informados (todos os erros de uma vez)
         var errors = new List<IdentityError>();
@@ -159,6 +173,14 @@ public sealed class IdentityService : IIdentityService
             {
                 var existing = await _store.GetAsync(command.PersonId, cancellationToken);
                 if (existing is null) return IdentityResult<IdentityView>.Failed(ApplicationError.NotFound);
+                if (existing.Version != command.ExpectedVersion) return IdentityResult<IdentityView>.Failed(ApplicationError.VersionConflict); // versão antes de qualquer conclusão de "sem mudança"
+                if (hmac is not null && System.Linq.Enumerable.SequenceEqual(existing.Cpf.Hmac.ToArray(), hmac))
+                {
+                    // mesmo CPF já gravado: não recifra (um nonce novo contaria como mudança e geraria versão/operação à toa)
+                    protectedCpf = null;
+                    hmac = null;
+                }
+
                 var advisory = await _store.FindConflictFieldsAsync(null, email, hmac, command.PersonId, cancellationToken);
                 if (advisory.Count > 0) return IdentityResult<IdentityView>.Conflicted(advisory);
             }
