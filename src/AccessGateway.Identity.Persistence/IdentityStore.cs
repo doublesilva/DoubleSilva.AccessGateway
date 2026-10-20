@@ -265,6 +265,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
         await using var db = NewContext();
         var record = await db.Identities.SingleOrDefaultAsync(x => x.Id == personId, cancellationToken);
         if (record is null) return StoreResult<StoredIdentity>.Fail(StoreError.NotFound);
+        if (record.Version != expectedVersion) return StoreResult<StoredIdentity>.Fail(StoreError.ConcurrencyConflict); // T09.6.5: versão antiga ⇒ conflito, mesmo que o estado desejado já tenha sido alcançado
         if (!HumanIdentity.IsAllowed(record.Status, to)) return StoreResult<StoredIdentity>.Fail(StoreError.InvalidTransition);
         record.Status = to;
         return await SaveAsync(db, record, expectedVersion, intent, cancellationToken);

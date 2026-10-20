@@ -85,6 +85,9 @@ namespace AccessGateway.Admin.Api
 
         public override string ToString() => "UpdateCommandBody(***)";
     }
+    /// <summary>Resposta de ativação/desativação: sete campos públicos + se houve mudança e o estado da projeção. Sem CPF; não afirma acesso habilitado.</summary>
+    public sealed record StatusChangedResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion, bool Changed, string DirectoryProvisioning, string Message);
+
 
     /// <summary>Carrega as chaves de CPF na partida: se estiverem ilegíveis/inválidas a API não sobe.</summary>
     internal sealed class CpfKeyStartupCheck(IServiceProvider services) : IHostedService
@@ -311,7 +314,70 @@ namespace AccessGateway.Admin.Api
                     _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
                 };
             });
+            users.MapPost("/{id}/activate", (string id, HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct)
+                => ChangeStatusAsync("activate", id, http, (pid, v, c) => svc.ActivateAsync(pid, v, c), lf, ct));
+            users.MapPost("/{id}/disable", (string id, HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct)
+                => ChangeStatusAsync("disable", id, http, (pid, v, c) => svc.DisableAsync(pid, v, c), lf, ct));
             return app;
+        }
+
+        /// <summary>
+        /// Ativação/desativação: nenhuma regra de transição aqui (é do domínio via <see cref="IIdentityService"/>). Corpo: somente <c>expectedVersion</c>.
+        /// Sucesso = 200 "concluído no PostgreSQL"; a projeção no diretório depende da outbox (nunca se afirma acesso habilitado).
+        /// </summary>
+        private static async Task<IResult> ChangeStatusAsync(string action, string id, HttpContext http, Func<Guid, long, CancellationToken, Task<IdentityResult<IdentityView>>> change, ILoggerFactory lf, CancellationToken ct)
+        {
+            if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return Problem(400, "invalid-id", "Identificador inválido.");
+            long? version;
+            var forbidden = false;
+            try
+            {
+                http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = 1024;
+                using var doc = await System.Text.Json.JsonDocument.ParseAsync(http.Request.Body, cancellationToken: ct);
+                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                version = null;
+                foreach (var p in doc.RootElement.EnumerateObject())
+                {
+                    if (string.Equals(p.Name, "expectedVersion", StringComparison.OrdinalIgnoreCase))
+                        version = p.Value.ValueKind == System.Text.Json.JsonValueKind.Number && p.Value.TryGetInt64(out var n) ? n : 0;
+                    else
+                        forbidden = true; // o status não é editável por campo; só estes endpoints o alteram
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+            }
+
+            if (forbidden) return Problem(400, "forbidden-field", "Somente expectedVersion é aceito neste endpoint.");
+            if (version is null or < 1) return Problem(400, "invalid-version", "expectedVersion é obrigatório e deve ser um inteiro positivo.");
+
+            var result = await change(personId, version.Value, ct);
+            lf.CreateLogger("AdminApi").LogInformation("admin-{Action} result={Result} outcome={Outcome}", action, result.Succeeded ? "Done" : result.Error, result.Outcome); // sem dado pessoal nem identificador
+            if (result.Succeeded)
+            {
+                var v = result.Value;
+                var changed = v.Version != version;
+                return Results.Json(new StatusChangedResponse(v.PersonId, v.FullName, v.Username, v.Email, v.Phone, v.Status.ToString(), v.Version, changed,
+                    changed ? "Pending" : "NotRequired",
+                    changed ? "Status atualizado no PostgreSQL. A alteração no diretório (LLDAP) ainda depende do processamento da outbox; o acesso efetivo não foi alterado por esta requisição."
+                            : "Nenhuma alteração: o status já era este. Nada foi enfileirado."));
+            }
+
+            return result.Error switch
+            {
+                ApplicationError.NotFound => Problem(404, "not-found", "Identidade não encontrada."),
+                ApplicationError.VersionConflict => Problem(409, "version-conflict", "A identidade foi alterada por outra operação (versão desatualizada). Consulte a versão atual e reaplique; nada foi sobrescrito."),
+                ApplicationError.InvalidTransition => Problem(409, "invalid-transition", "Transição de status não permitida a partir do estado atual."),
+                ApplicationError.StorageFailure when result.Outcome == StorageOutcome.NotApplied => Problem(503, "unavailable", "Serviço temporariamente indisponível. Nada foi alterado."),
+                ApplicationError.StorageFailure => Results.Json(new ProblemDetails
+                {
+                    Status = 503, Title = "Resultado da alteração de status desconhecido.", Type = "urn:accessgateway:problem:outcome-unknown",
+                    Detail = "A alteração pode ou não ter sido gravada. Não repita às cegas: consulte GET /api/admin/users/{id} e compare status e identityVersion.",
+                    Extensions = { ["outcome"] = "unknown" },
+                }, statusCode: 503, contentType: "application/problem+json"),
+                _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
+            };
         }
 
         private static IResult Respond(ILoggerFactory lf, string kind, AdminReadResult r)

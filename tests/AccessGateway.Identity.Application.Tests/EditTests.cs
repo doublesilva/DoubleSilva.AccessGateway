@@ -243,4 +243,34 @@ public class ConcurrencyTests
         Assert.Equal(cipherBefore, await lab.ScalarAsync<string>("SELECT encode(cpf_ciphertext, 'hex') FROM identity.identities"));
         Assert.Equal(ops, await lab.ScalarAsync<long>("SELECT count(*) FROM identity.provisioning_operations"));
     }
+
+    // ---------- T09.6.5: status com versão conferida antes de "estado já alcançado" ----------
+
+    [PgFact]
+    public async Task Ativacao_e_desativacao_repetidas_exigem_a_versao_atual_e_nao_geram_versao_nem_operacao()
+    {
+        await using var lab = await Lab.CreateAsync();
+        var v1 = (await lab.Service.CreateAsync(Data.Command())).Value;
+        var active = (await lab.Service.ActivateAsync(v1.PersonId, v1.Version)).Value; // v2
+        var ops = await lab.ScalarAsync<long>("SELECT count(*) FROM identity.provisioning_operations");
+
+        // estado já alcançado + versão atual: sucesso sem mudança (sem nova versão, sem operação)
+        var again = await lab.Service.ActivateAsync(v1.PersonId, active.Version);
+        Assert.True(again.Succeeded);
+        Assert.Equal(active.Version, again.Value.Version);
+        Assert.Equal(ops, await lab.ScalarAsync<long>("SELECT count(*) FROM identity.provisioning_operations"));
+
+        // estado já alcançado + versão ANTIGA: conflito (antes era aceito como "sem mudança")
+        Assert.Equal(ApplicationError.VersionConflict, (await lab.Service.ActivateAsync(v1.PersonId, v1.Version)).Error);
+        Assert.Equal(ApplicationError.VersionConflict, (await lab.Service.ActivateAsync(v1.PersonId, 1)).Error);
+
+        var disabled = (await lab.Service.DisableAsync(v1.PersonId, active.Version)).Value; // v3
+        Assert.Equal(ApplicationError.VersionConflict, (await lab.Service.DisableAsync(v1.PersonId, active.Version)).Error);
+        Assert.True((await lab.Service.DisableAsync(v1.PersonId, disabled.Version)).Succeeded);
+        Assert.Equal(disabled.Version, (await lab.Service.GetAsync(v1.PersonId)).Value.Version);
+        Assert.Equal(ops + 1, await lab.ScalarAsync<long>("SELECT count(*) FROM identity.provisioning_operations")); // só a desativação efetiva
+
+        // inexistente continua NotFound
+        Assert.Equal(ApplicationError.NotFound, (await lab.Service.ActivateAsync(Guid.NewGuid(), 1)).Error);
+    }
 }
