@@ -23,8 +23,8 @@ public class MigrationTests
         Assert.Equal(
             ["trg_identities_before_update", "trg_identities_no_delete", "trg_identities_no_truncate", "trg_reservations_immutable", "trg_reservations_no_truncate"],
             await Names(db, "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN ('identity.identities'::regclass,'identity.username_reservations'::regclass) ORDER BY 1"));
-        Assert.Equal(["InitialIdentity", "ProvisioningOperations", "ProvisioningIdentityVersion", "ProvisioningIdentityView", "AdminReadView", "AdminProvisioningStatusView", "AdminAuditEvents", "AdminAuditEventsReadView", "AdminIdempotencyKeys", "Invitations", "InvitationAcceptance", "PasswordSetup"], (await Names(db, "SELECT \"MigrationId\" FROM identity.__ef_migrations_history ORDER BY 1")).Select(x => x.Split((char)95)[1]).ToList());
-        Assert.Equal(12, IdentityDatabase.MigrationNames().Count);
+        Assert.Equal(["InitialIdentity", "ProvisioningOperations", "ProvisioningIdentityVersion", "ProvisioningIdentityView", "AdminReadView", "AdminProvisioningStatusView", "AdminAuditEvents", "AdminAuditEventsReadView", "AdminIdempotencyKeys", "Invitations", "InvitationAcceptance", "PasswordSetup", "InvitationRevocation"], (await Names(db, "SELECT \"MigrationId\" FROM identity.__ef_migrations_history ORDER BY 1")).Select(x => x.Split((char)95)[1]).ToList());
+        Assert.Equal(13, IdentityDatabase.MigrationNames().Count);
     }
 
     [PgFact]
@@ -32,7 +32,7 @@ public class MigrationTests
     {
         await using var db = await TestDatabase.CreateAsync();
         await IdentityDatabase.MigrateAsync(db.DataSource);
-        Assert.Equal(12, await db.ScalarAsync<long>("SELECT count(*) FROM identity.__ef_migrations_history"));
+        Assert.Equal(13, await db.ScalarAsync<long>("SELECT count(*) FROM identity.__ef_migrations_history"));
     }
 
     [PgFact]

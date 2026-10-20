@@ -54,6 +54,9 @@ namespace AccessGateway.Admin.Api
     /// <summary>Convite na listagem: nunca token nem hash.</summary>
     public sealed record InvitationResponse(Guid InvitationId, string Email, string Status, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, DateTimeOffset? ConsumedAt, DateTimeOffset? RevokedAt, string InviterIssuer, string InviterSubject);
 
+    /// <summary>Resposta da revogação: sem e-mail, token ou hash.</summary>
+    public sealed record InvitationRevokedResponse(Guid InvitationId, string Status, bool Changed, DateTimeOffset? RevokedAt);
+
     public sealed record InvitationListResponse(IReadOnlyList<InvitationResponse> Items, int Page, int PageSize, long TotalCount, int TotalPages);
 
     /// <summary>Resposta da aceitação: sem CPF, HMAC, cifra, e-mail ou token.</summary>
@@ -736,6 +739,47 @@ namespace AccessGateway.Admin.Api
                     _ => (AdminAuditResult.Conflict, "InvitationLimit", Problem(409, "invitation-limit-reached", "Limite de convites para este e-mail nas últimas 24 horas atingido.")),
                 };
                 return await Rejected(audit, lf, entry, null, code, problem, kind);
+            });
+            // T09.7.5 — revogação administrativa: Pendente → Revogado; o resto não é alterado. Sem corpo. Nunca devolve token nem hash.
+            invitations.MapPost("{id}/revoke", async (string id, HttpContext http, InvitationStore store, AdminAuditWriter audit, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                http.Response.Headers.CacheControl = "no-store";
+                var entry = Actor(http, AdminAuditOperation.RevokeInvitation);
+                if (entry is null) return Unidentified();
+                async Task<IResult> Refuse(Guid? invitation, AdminAuditResult kind, string code, IResult problem)
+                {
+                    if (!await audit.RecordAttemptAsync(entry, kind, null, code, CancellationToken.None, invitation))
+                        lf.CreateLogger("AdminApi").LogWarning("audit-write-failed result={Result}", kind);
+                    return problem;
+                }
+
+                if (!Guid.TryParse(id, out var invitationId) || invitationId == Guid.Empty) return await Refuse(null, AdminAuditResult.ValidationRejected, "InvalidId", Problem(400, "invalid-id", "Identificador inválido."));
+                InvitationRevokeResult result;
+                try
+                {
+                    result = await store.RevokeAsync(invitationId, entry, ct);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    lf.CreateLogger("AdminApi").LogInformation("admin-invitation-revoke result=StorageFailure");
+                    return await Refuse(invitationId, AdminAuditResult.Failed, "StorageFailure", Problem(503, "unavailable", "Serviço temporariamente indisponível. Consulte o convite antes de repetir."));
+                }
+
+                lf.CreateLogger("AdminApi").LogInformation("admin-invitation-revoke result={Result}", result.Outcome); // sem e-mail, token ou hash
+                switch (result.Outcome)
+                {
+                    case InvitationRevokeOutcome.Revoked:
+                        return Results.Json(new InvitationRevokedResponse(invitationId, "Revoked", true, result.RevokedAt));
+                    case InvitationRevokeOutcome.AlreadyRevoked:
+                        await Refuse(invitationId, AdminAuditResult.NoChanges, "AlreadyRevoked", Results.Empty);
+                        return Results.Json(new InvitationRevokedResponse(invitationId, "Revoked", false, result.RevokedAt));
+                    case InvitationRevokeOutcome.Expired:
+                        return await Refuse(invitationId, AdminAuditResult.Conflict, "InvitationExpired", Problem(409, "invitation-expired", "O convite já expirou e não pode ser revogado."));
+                    case InvitationRevokeOutcome.Consumed:
+                        return await Refuse(invitationId, AdminAuditResult.Conflict, "InvitationConsumed", Problem(409, "invitation-consumed", "O convite já foi utilizado e não pode ser revogado."));
+                    default:
+                        return await Refuse(invitationId, AdminAuditResult.NotFound, "NotFound", Problem(404, "not-found", "Convite não encontrado."));
+                }
             });
             invitations.MapGet("", async (HttpContext http, IInvitationReader reader, ILoggerFactory lf, CancellationToken ct) =>
             {

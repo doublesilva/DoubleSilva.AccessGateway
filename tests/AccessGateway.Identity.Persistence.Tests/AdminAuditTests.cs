@@ -47,7 +47,7 @@ public class AdminAuditTests
         {
             var cols = new List<string>();
             while (await r.ReadAsync()) cols.Add(r.GetString(0));
-            Assert.Equal(["event_id", "occurred_at", "actor_issuer", "actor_subject", "person_id", "operation", "result", "correlation_id", "error_code", "confirmed_change"], cols);
+            Assert.Equal(["event_id", "occurred_at", "actor_issuer", "actor_subject", "person_id", "operation", "result", "correlation_id", "error_code", "confirmed_change", "invitation_id"], cols);
         }
 
         const string ok = "INSERT INTO identity.admin_audit_events (event_id, actor_issuer, actor_subject, operation, result, correlation_id, confirmed_change) VALUES (gen_random_uuid(), 'https://i', 's', 'CreateUser', '{0}', 'c', {1})";

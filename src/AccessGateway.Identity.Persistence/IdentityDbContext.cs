@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 
 namespace AccessGateway.Identity.Persistence;
 
@@ -135,6 +135,8 @@ internal sealed class AdminAuditEventRecord
     public string? ErrorCode { get; set; }
 
     public bool ConfirmedChange { get; set; }
+
+    public Guid? InvitationId { get; set; }
 }
 
 /// <summary>Linha de <c>identity.provisioning_operations</c>: intenção durável de sincronizar uma identidade com o diretório. Sem dados pessoais nem segredos.</summary>
@@ -230,7 +232,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             // Sem chave estrangeira: o evento de uma tentativa pode se referir a identidade inexistente, e a auditoria não pode depender da linha auditada.
             e.ToTable("admin_audit_events", t =>
             {
-                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword')");
+                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation')");
                 t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                 t.HasCheckConstraint("ck_admin_audit_confirmed", "(result = 'Succeeded') = confirmed_change"); // Succeeded só junto da alteração confirmada; tentativas nunca
                 t.HasCheckConstraint("ck_admin_audit_actor", "actor_issuer ~ '^[\x21-\x7E]+$' AND actor_subject ~ '^[\x21-\x7E]+$' AND correlation_id ~ '^[\x21-\x7E]+$'");
@@ -247,6 +249,8 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.Property(x => x.CorrelationId).HasColumnName("correlation_id").HasMaxLength(256).IsRequired();
             e.Property(x => x.ErrorCode).HasColumnName("error_code").HasMaxLength(64);
             e.Property(x => x.ConfirmedChange).HasColumnName("confirmed_change");
+            e.Property(x => x.InvitationId).HasColumnName("invitation_id");
+            e.HasIndex(x => x.InvitationId).HasDatabaseName("ix_admin_audit_invitation");
             e.HasIndex(x => new { x.PersonId, x.OccurredAt }).HasDatabaseName("ix_admin_audit_person_time");
             e.HasIndex(x => new { x.ActorIssuer, x.ActorSubject, x.OccurredAt }).HasDatabaseName("ix_admin_audit_actor_time");
             e.HasIndex(x => x.CorrelationId).HasDatabaseName("ix_admin_audit_correlation");

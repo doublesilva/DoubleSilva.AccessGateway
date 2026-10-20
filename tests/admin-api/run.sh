@@ -11,7 +11,7 @@ HOST_REPO=$(pwd -W 2>/dev/null || pwd)
 SDK=mcr.microsoft.com/dotnet/sdk:10.0
 PG=postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24   # postgres:17-alpine
 ID="agwapi-$$"
-OUT=.tmp/t09.7.4; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
+OUT=.tmp/t09.7.5; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
 PASS=0; FAIL=0
 ok() { printf '[PASS] %s\n' "$1" | tee -a "$OUT/run.log"; PASS=$((PASS + 1)); }
 bad() { printf '[FAIL] %s\n' "$1" | tee -a "$OUT/run.log"; FAIL=$((FAIL + 1)); }

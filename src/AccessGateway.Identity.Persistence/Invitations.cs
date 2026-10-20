@@ -1,4 +1,4 @@
-using Npgsql;
+﻿using Npgsql;
 
 namespace AccessGateway.Identity.Persistence;
 
@@ -90,12 +90,82 @@ public sealed class InvitationStore(NpgsqlDataSource dataSource)
         return new InvitationCreateResult(InvitationCreateOutcome.Created, id, created, expires);
     }
 
+    /// <summary>
+    /// Revogação (T09.7.5) numa transação: trava a linha do convite (<c>FOR UPDATE</c>), o que exclui, no PostgreSQL, a aceitação e outra revogação simultâneas: quem trava
+    /// primeiro decide, e o outro reavalia o estado já confirmado. Só um convite PENDENTE vira revogado, junto do evento de auditoria; os demais estados não alteram nada.
+    /// </summary>
+    public async Task<InvitationRevokeResult> RevokeAsync(Guid invitationId, AdminAuditEntry audit, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(audit);
+        await using var conn = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        bool consumed, expired;
+        DateTimeOffset? revokedAt;
+        await using (var sel = new NpgsqlCommand("SELECT consumed_at IS NOT NULL, revoked_at, expires_at <= now() FROM identity.invitations WHERE invitation_id = @id FOR UPDATE", conn, tx))
+        {
+            sel.Parameters.AddWithValue("id", invitationId);
+            await using var r = await sel.ExecuteReaderAsync(ct);
+            if (!await r.ReadAsync(ct))
+            {
+                await r.CloseAsync();
+                await tx.RollbackAsync(ct);
+                return new InvitationRevokeResult(InvitationRevokeOutcome.NotFound, null);
+            }
+
+            consumed = r.GetBoolean(0);
+            revokedAt = r.IsDBNull(1) ? null : r.GetFieldValue<DateTimeOffset>(1);
+            expired = r.GetBoolean(2);
+        }
+
+        if (consumed || revokedAt is not null || expired)
+        {
+            await tx.RollbackAsync(ct);
+            return new InvitationRevokeResult(consumed ? InvitationRevokeOutcome.Consumed : revokedAt is not null ? InvitationRevokeOutcome.AlreadyRevoked : InvitationRevokeOutcome.Expired, revokedAt);
+        }
+
+        await using (var upd = new NpgsqlCommand("UPDATE identity.invitations SET revoked_at = now() WHERE invitation_id = @id AND consumed_at IS NULL AND revoked_at IS NULL RETURNING revoked_at", conn, tx))
+        {
+            upd.Parameters.AddWithValue("id", invitationId);
+            await using var ur = await upd.ExecuteReaderAsync(ct);
+            revokedAt = await ur.ReadAsync(ct) ? ur.GetFieldValue<DateTimeOffset>(0) : null;
+        }
+
+        if (revokedAt is null)
+        {
+            await tx.RollbackAsync(ct);
+            return new InvitationRevokeResult(InvitationRevokeOutcome.Consumed, null);
+        }
+
+        await AdminAuditWriter.InsertConfirmedAsync(tx, audit, null, ct, invitationId); // mesma transação: sem o evento, a revogação não existe
+        await tx.CommitAsync(ct);
+        return new InvitationRevokeResult(InvitationRevokeOutcome.Revoked, revokedAt);
+    }
+
     private static async Task<InvitationCreateResult> Rejected(NpgsqlTransaction tx, InvitationCreateOutcome outcome, CancellationToken ct)
     {
         await tx.RollbackAsync(ct);
         return new InvitationCreateResult(outcome, null, null, null);
     }
 }
+
+public enum InvitationRevokeOutcome
+{
+    /// <summary>Pendente → Revogado (alteração confirmada com a auditoria).</summary>
+    Revoked,
+
+    /// <summary>Já estava revogado: nada foi alterado.</summary>
+    AlreadyRevoked,
+
+    /// <summary>Já expirou: não se revoga o que já perdeu a validade.</summary>
+    Expired,
+
+    /// <summary>Já foi consumido: nunca volta a ser utilizável nem é alterado.</summary>
+    Consumed,
+
+    NotFound,
+}
+
+public sealed record InvitationRevokeResult(InvitationRevokeOutcome Outcome, DateTimeOffset? RevokedAt);
 
 /// <summary>Convite como a consulta administrativa o enxerga: SEM token e SEM hash.</summary>
 public sealed record InvitationItem(Guid InvitationId, string Email, string InviterIssuer, string InviterSubject, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt,

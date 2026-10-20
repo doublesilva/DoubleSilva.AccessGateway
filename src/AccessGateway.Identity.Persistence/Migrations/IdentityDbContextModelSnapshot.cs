@@ -56,6 +56,10 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("error_code");
 
+                    b.Property<Guid?>("InvitationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("invitation_id");
+
                     b.Property<DateTimeOffset>("OccurredAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
@@ -84,6 +88,9 @@ namespace AccessGateway.Identity.Persistence.Migrations
                     b.HasIndex("CorrelationId")
                         .HasDatabaseName("ix_admin_audit_correlation");
 
+                    b.HasIndex("InvitationId")
+                        .HasDatabaseName("ix_admin_audit_invitation");
+
                     b.HasIndex("PersonId", "OccurredAt")
                         .HasDatabaseName("ix_admin_audit_person_time");
 
@@ -98,7 +105,7 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_admin_audit_error_code", "error_code IS NULL OR error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
 
-                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword')");
+                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation')");
 
                             t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                         });
