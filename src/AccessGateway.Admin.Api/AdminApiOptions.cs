@@ -31,6 +31,24 @@ public sealed class AdminApiOptions
     /// <summary>Chave própria da idempotência do cadastro (T09.6.11): arquivo protegido, distinto das chaves do CPF.</summary>
     public IdempotencyOptions Idempotency { get; set; } = new();
 
+    /// <summary>Convites administrativos (T09.7.1): limites de validade e de emissão por destinatário.</summary>
+    public InvitationOptions Invitations { get; set; } = new();
+
+    public sealed class InvitationOptions
+    {
+        /// <summary>Validade mínima em horas (1–720). Padrão 1.</summary>
+        public int MinValidityHours { get; set; } = 1;
+
+        /// <summary>Validade usada quando o pedido não informa (entre mínimo e máximo). Padrão 72.</summary>
+        public int DefaultValidityHours { get; set; } = 72;
+
+        /// <summary>Validade máxima em horas (até 720). Padrão 168 (7 dias).</summary>
+        public int MaxValidityHours { get; set; } = 168;
+
+        /// <summary>Convites que podem ser CRIADOS para o mesmo e-mail em 24 horas (1–50). Padrão 5.</summary>
+        public int MaxPerEmailPerDay { get; set; } = 5;
+    }
+
     public sealed class IdempotencyOptions
     {
         public string HmacKeyFile { get; set; } = "";
@@ -136,6 +154,11 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
         var idem = o.Idempotency;
         if (string.IsNullOrWhiteSpace(idem.HmacKeyFile) || !File.Exists(idem.HmacKeyFile)) errors.Add("Idempotency:HmacKeyFile ausente ou inexistente");
         else if (!string.IsNullOrWhiteSpace(o.Cpf.HmacKeyFile) && string.Equals(Path.GetFullPath(idem.HmacKeyFile), Path.GetFullPath(o.Cpf.HmacKeyFile), StringComparison.Ordinal)) errors.Add("Idempotency:HmacKeyFile não pode ser o mesmo arquivo da chave HMAC do CPF");
+
+        var inv = o.Invitations;
+        if (inv.MinValidityHours < 1 || inv.MaxValidityHours > 720 || inv.MinValidityHours > inv.MaxValidityHours || inv.DefaultValidityHours < inv.MinValidityHours || inv.DefaultValidityHours > inv.MaxValidityHours)
+            errors.Add("Invitations: validade inválida (1 ≤ mínimo ≤ padrão ≤ máximo ≤ 720 horas)");
+        if (inv.MaxPerEmailPerDay is < 1 or > 50) errors.Add("Invitations:MaxPerEmailPerDay fora de 1–50");
 
         var rl = o.RateLimiting;
         if (rl.ReadPermitLimit is < 1 or > 100_000) errors.Add("RateLimiting:ReadPermitLimit fora de 1–100000");

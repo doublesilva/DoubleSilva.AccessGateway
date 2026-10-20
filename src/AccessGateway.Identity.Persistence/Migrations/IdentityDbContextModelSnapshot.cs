@@ -98,7 +98,7 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_admin_audit_error_code", "error_code IS NULL OR error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
 
-                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser')");
+                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation')");
 
                             t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                         });
@@ -279,6 +279,80 @@ namespace AccessGateway.Identity.Persistence.Migrations
                             t.HasCheckConstraint("ck_identities_username", "username ~ '^[a-z][a-z0-9._-]{1,31}$'");
 
                             t.HasCheckConstraint("ck_identities_version", "version >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.InvitationRecord", b =>
+                {
+                    b.Property<Guid>("InvitationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("invitation_id");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasColumnName("email");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("InviterIssuer")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("inviter_issuer");
+
+                    b.Property<string>("InviterSubject")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("inviter_subject");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<byte[]>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("token_hash");
+
+                    b.HasKey("InvitationId")
+                        .HasName("pk_invitations");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("ux_invitations_token_hash");
+
+                    b.HasIndex("CreatedAt", "InvitationId")
+                        .HasDatabaseName("ix_invitations_created");
+
+                    b.HasIndex("Email", "CreatedAt")
+                        .HasDatabaseName("ix_invitations_email_created");
+
+                    b.ToTable("invitations", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_invitations_actor", "inviter_issuer ~ '^[!-~]+$' AND inviter_subject ~ '^[!-~]+$'");
+
+                            t.HasCheckConstraint("ck_invitations_email", "email = lower(email) AND char_length(email) BETWEEN 3 AND 254");
+
+                            t.HasCheckConstraint("ck_invitations_final_state", "NOT (consumed_at IS NOT NULL AND revoked_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_invitations_token_hash", "octet_length(token_hash) = 32");
+
+                            t.HasCheckConstraint("ck_invitations_window", "expires_at > created_at");
                         });
                 });
 

@@ -10,6 +10,9 @@ public enum AdminAuditOperation
     UpdateUser,
     ActivateUser,
     DisableUser,
+
+    /// <summary>T09.7.1 — emissão de convite administrativo.</summary>
+    CreateInvitation,
 }
 
 /// <summary>
@@ -78,7 +81,7 @@ public sealed class AdminAuditWriter(NpgsqlDataSource dataSource)
     /// Evento de ALTERAÇÃO CONFIRMADA: executado dentro da transação já aberta da identidade e da outbox (mesma conexão). Qualquer falha propaga e a
     /// transação inteira é desfeita.
     /// </summary>
-    internal static async Task InsertConfirmedAsync(NpgsqlTransaction transaction, AdminAuditEntry entry, Guid personId, CancellationToken ct)
+    internal static async Task InsertConfirmedAsync(NpgsqlTransaction transaction, AdminAuditEntry entry, Guid? personId, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand(InsertSql, transaction.Connection, transaction);
         Bind(cmd, entry, personId, AdminAuditResult.Succeeded, null, confirmed: true);

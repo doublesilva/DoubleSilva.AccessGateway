@@ -73,7 +73,7 @@ public class AdminReadViewTests
         Assert.True((await queue.EnqueueAsync(Guid.NewGuid(), identity.PersonId, ProvisioningKind.CreateUser)).Succeeded);
         var identities = await db.ScalarAsync<string>("SELECT string_agg(id::text || version::text, ',' ORDER BY id) FROM identity.identities");
         var ops = await queue.ListForPersonAsync(identity.PersonId);
-        var objects = "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname NOT IN ('identities_for_admin_read', 'provisioning_status_for_admin_read') AND c.relname NOT LIKE '%admin_audit%' AND c.relname NOT LIKE '%admin_idem%' AND c.relname <> 'pk_admin_audit_events' ORDER BY 1";
+        var objects = "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname NOT IN ('identities_for_admin_read', 'provisioning_status_for_admin_read') AND c.relname NOT LIKE '%admin_audit%' AND c.relname NOT LIKE '%admin_idem%' AND c.relname NOT LIKE '%invitation%' AND c.relname <> 'pk_admin_audit_events' ORDER BY 1";
         var before = await Names(db, objects);
 
         await IdentityDatabase.RevertAsync(db.DataSource, Previous());

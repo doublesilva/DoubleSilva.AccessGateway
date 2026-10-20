@@ -1,3 +1,4 @@
+using AccessGateway.Identity;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Text.RegularExpressions;
 using System.Net.Mime;
@@ -37,6 +38,23 @@ namespace AccessGateway.Admin.Api
         string CorrelationId, string? ErrorCode, bool ConfirmedChange);
 
     public sealed record AdminAuditListResponse(IReadOnlyList<AdminAuditEventResponse> Items, int Page, int PageSize, long TotalCount, int TotalPages);
+
+    /// <summary>Pedido de convite: e-mail e validade opcional em horas.</summary>
+    public sealed record InviteRequest(string? Email, int? ValidityHours)
+    {
+        public override string ToString() => "InviteRequest(***)";
+    }
+
+    /// <summary>Resposta da criação: o ÚNICO lugar em que o token aparece.</summary>
+    public sealed record InvitationCreatedResponse(Guid InvitationId, string Email, string Status, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, string Token, string TokenNotice)
+    {
+        public override string ToString() => $"InvitationCreatedResponse({InvitationId})";
+    }
+
+    /// <summary>Convite na listagem: nunca token nem hash.</summary>
+    public sealed record InvitationResponse(Guid InvitationId, string Email, string Status, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, DateTimeOffset? ConsumedAt, DateTimeOffset? RevokedAt, string InviterIssuer, string InviterSubject);
+
+    public sealed record InvitationListResponse(IReadOnlyList<InvitationResponse> Items, int Page, int PageSize, long TotalCount, int TotalPages);
 
     /// <summary>Entrada do cadastro. Todas as validações e normalizações são do domínio (nenhuma regra aqui).</summary>
     public sealed record CreateUserRequest(string? FullName, string? Username, string? Email, string? Cpf, string? Phone)
@@ -147,6 +165,8 @@ namespace AccessGateway.Admin.Api
             });
             builder.Services.AddSingleton<IIdentityService>(sp => new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")), sp.GetRequiredService<ICpfProtector>()));
             builder.Services.AddSingleton(sp => { var o = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value; return IdempotencyKeyring.Load(o.Idempotency.HmacKeyFile, o.Cpf.RequireRestrictedFileModes, o.Cpf.HmacKeyFile); }); // chave própria da idempotência
+            builder.Services.AddSingleton(sp => new InvitationStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write"))); // convites: gravação (agw_api)
+            builder.Services.AddSingleton<IInvitationReader>(sp => new InvitationReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("read"))); // convites: leitura pela visão sem hash (agw_api_ro)
             builder.Services.AddSingleton(sp => new AdminIdempotencyStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")));
             builder.Services.AddHostedService<CpfKeyStartupCheck>(); // chaves ilegíveis/inválidas (CPF e idempotência) impedem a partida (falha fechada)
 
@@ -603,6 +623,125 @@ namespace AccessGateway.Admin.Api
                     listed.Items.Select(e => new AdminAuditEventResponse(e.EventId, e.OccurredAt, e.ActorIssuer, e.ActorSubject, e.PersonId, e.Operation, e.Result, e.CorrelationId, e.ErrorCode, e.ConfirmedChange)).ToArray(),
                     page, pageSize, listed.TotalCount, totalPages));
             }).RequireAuthorization(AdminApiPolicies.Admin).WithMetadata(new AdminRateLimitedMarker());
+            var invitations = app.MapGroup("/api/admin/invitations").RequireAuthorization(AdminApiPolicies.Admin).WithMetadata(new AdminRateLimitedMarker());
+            invitations.MapPost("", async (HttpContext http, InvitationStore store, AdminAuditWriter audit, IOptions<AdminApiOptions> options, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                // O token só existe nesta resposta: nunca em cache, banco (só o hash), log, auditoria ou consulta posterior.
+                http.Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
+                http.Response.Headers.Pragma = "no-cache";
+                var entry = Actor(http, AdminAuditOperation.CreateInvitation);
+                if (entry is null) return Unidentified();
+                var cfg = options.Value.Invitations;
+                InviteRequest? body;
+                try
+                {
+                    http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = 2 * 1024;
+                    body = await http.Request.ReadFromJsonAsync<InviteRequest>(ct);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    body = null;
+                }
+
+                if (body is null) return await Rejected(audit, lf, entry, null, "InvalidRequest", Problem(400, "invalid-request", "Corpo da requisição inválido."));
+                var email = EmailAddress.Create(body.Email);
+                if (!email.IsSuccess)
+                    return await Rejected(audit, lf, entry, null, "Validation", Results.Json(new ProblemDetails
+                    {
+                        Status = 400, Title = "Dados inválidos.", Type = "urn:accessgateway:problem:validation",
+                        Extensions = { ["errors"] = email.Errors.Select(x => new { field = x.Field.ToString(), code = x.Code.ToString() }).ToArray() }, // campo + código, nunca o valor
+                    }, statusCode: 400, contentType: "application/problem+json"));
+                var hours = body.ValidityHours ?? cfg.DefaultValidityHours;
+                if (hours < cfg.MinValidityHours || hours > cfg.MaxValidityHours)
+                    return await Rejected(audit, lf, entry, null, "InvalidValidity", Problem(400, "invalid-validity", $"validityHours deve estar entre {cfg.MinValidityHours} e {cfg.MaxValidityHours}."));
+
+                var raw = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32); // 256 bits
+                var hash = System.Security.Cryptography.SHA256.HashData(raw);
+                InvitationCreateResult created;
+                try
+                {
+                    created = await store.CreateAsync(new NewInvitation(email.Value.Value, hash, hours), entry, entry.ActorIssuer, entry.ActorSubject, cfg.MaxPerEmailPerDay, ct);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    lf.CreateLogger("AdminApi").LogInformation("admin-invitation-create result=StorageFailure");
+                    // se o commit tivesse ocorrido, o token nunca foi entregue: o convite é inutilizável e some da lista como pendente ao expirar
+                    return await Rejected(audit, lf, entry, null, "StorageFailure", Problem(503, "unavailable", "Serviço temporariamente indisponível. Nenhum token foi entregue."), AdminAuditResult.Failed);
+                }
+
+                lf.CreateLogger("AdminApi").LogInformation("admin-invitation-create result={Result}", created.Outcome); // sem e-mail nem token
+                if (created.Outcome == InvitationCreateOutcome.Created)
+                {
+                    var token = "agwi_" + Convert.ToBase64String(raw).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                    return Results.Json(new InvitationCreatedResponse(created.InvitationId!.Value, email.Value.Value, "Pending", created.CreatedAt!.Value, created.ExpiresAt!.Value, token,
+                        "Este token é exibido UMA única vez e não pode ser recuperado depois (o servidor guarda apenas o hash). Trate-o como segredo temporário e entregue-o somente ao convidado."), statusCode: 201);
+                }
+
+                var (kind, code, problem) = created.Outcome switch
+                {
+                    InvitationCreateOutcome.IdentityExists => (AdminAuditResult.Conflict, "IdentityExists", Results.Json(new ProblemDetails { Status = 409, Title = "Já existe uma identidade com este e-mail.", Type = "urn:accessgateway:problem:conflict", Extensions = { ["fields"] = new[] { "Email" } } }, statusCode: 409, contentType: "application/problem+json")),
+                    InvitationCreateOutcome.PendingExists => (AdminAuditResult.Conflict, "InvitationPending", Problem(409, "invitation-already-pending", "Já existe um convite ativo para este e-mail.")),
+                    _ => (AdminAuditResult.Conflict, "InvitationLimit", Problem(409, "invitation-limit-reached", "Limite de convites para este e-mail nas últimas 24 horas atingido.")),
+                };
+                return await Rejected(audit, lf, entry, null, code, problem, kind);
+            });
+            invitations.MapGet("", async (HttpContext http, IInvitationReader reader, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                var invalid = new HashSet<string>(StringComparer.Ordinal);
+                var known = new[] { "status", "email", "page", "pageSize" };
+                foreach (var key in http.Request.Query.Keys)
+                    if (!known.Contains(key, StringComparer.Ordinal)) invalid.Add("unknownParameter");
+
+                string? One(string name)
+                {
+                    var v = http.Request.Query[name];
+                    if (v.Count > 1 || (v.Count == 1 && string.IsNullOrEmpty(v[0]))) { invalid.Add(name); return null; }
+                    return v.Count == 0 ? null : v[0];
+                }
+
+                InvitationStatus? status = null;
+                var statusText = One("status");
+                if (statusText is not null)
+                {
+                    if (statusText is "Pending" or "Expired" or "Revoked" or "Consumed") status = Enum.Parse<InvitationStatus>(statusText);
+                    else invalid.Add("status");
+                }
+
+                string? emailFilter = null;
+                var emailText = One("email");
+                if (emailText is not null)
+                {
+                    var parsed = EmailAddress.Create(emailText);
+                    if (parsed.IsSuccess) emailFilter = parsed.Value.Value;
+                    else invalid.Add("email");
+                }
+
+                int Int(string name, int def, int max)
+                {
+                    var s = One(name);
+                    if (s is null) return def;
+                    if (!int.TryParse(s, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) || n < 1 || n > max) { invalid.Add(name); return def; }
+                    return n;
+                }
+
+                var page = Int("page", 1, InvitationQuery.MaxPage);
+                var pageSize = Int("pageSize", 20, InvitationQuery.MaxPageSize);
+                if (invalid.Count > 0)
+                    return Results.Json(new ProblemDetails
+                    {
+                        Status = 400, Title = "Parâmetros de consulta inválidos.", Type = "urn:accessgateway:problem:invalid-query",
+                        Extensions = { ["parameters"] = invalid.Order(StringComparer.Ordinal).ToArray() },
+                    }, statusCode: 400, contentType: "application/problem+json");
+
+                http.Response.Headers.CacheControl = "no-store";
+                var listed = await reader.ListAsync(new InvitationQuery(status, emailFilter, page, pageSize), ct);
+                lf.CreateLogger("AdminApi").LogInformation("admin-invitation-query result={Result} count={Count}", listed.Outcome, listed.Items.Count); // sem e-mail nem filtros
+                if (listed.Outcome != AdminReadOutcome.Found) return Problem(503, "unavailable", "Serviço temporariamente indisponível.");
+                var totalPages = (int)((listed.TotalCount + pageSize - 1) / pageSize);
+                return Results.Json(new InvitationListResponse(
+                    listed.Items.Select(i => new InvitationResponse(i.InvitationId, i.Email, i.Status.ToString(), i.CreatedAt, i.ExpiresAt, i.ConsumedAt, i.RevokedAt, i.InviterIssuer, i.InviterSubject)).ToArray(),
+                    page, pageSize, listed.TotalCount, totalPages));
+            });
             return app;
         }
 
@@ -682,10 +821,10 @@ namespace AccessGateway.Admin.Api
         private static IResult Unidentified() => Problem(403, "actor-unidentified", "Não foi possível identificar o administrador autenticado.");
 
         /// <summary>Tentativa autorizada recusada pela borda (corpo/identificador/versão inválidos): registra e devolve a resposta já montada.</summary>
-        private static async Task<IResult> Rejected(AdminAuditWriter audit, ILoggerFactory lf, AdminAuditEntry entry, Guid? personId, string code, IResult response)
+        private static async Task<IResult> Rejected(AdminAuditWriter audit, ILoggerFactory lf, AdminAuditEntry entry, Guid? personId, string code, IResult response, AdminAuditResult kind = AdminAuditResult.ValidationRejected)
         {
-            if (!await audit.RecordAttemptAsync(entry, AdminAuditResult.ValidationRejected, personId, code, CancellationToken.None))
-                lf.CreateLogger("AdminApi").LogWarning("audit-write-failed result={Result}", AdminAuditResult.ValidationRejected);
+            if (!await audit.RecordAttemptAsync(entry, kind, personId, code, CancellationToken.None))
+                lf.CreateLogger("AdminApi").LogWarning("audit-write-failed result={Result}", kind);
             return response;
         }
 

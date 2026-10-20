@@ -43,6 +43,28 @@ internal sealed class UsernameReservation
     public DateTimeOffset ReservedAt { get; set; }
 }
 
+/// <summary>Convite administrativo (T09.7.1). Só o HASH do token; nunca o token, CPF, senha ou dados da pessoa além do e-mail de destino.</summary>
+internal sealed class InvitationRecord
+{
+    public Guid InvitationId { get; set; }
+
+    public string Email { get; set; } = "";
+
+    public byte[] TokenHash { get; set; } = [];
+
+    public string InviterIssuer { get; set; } = "";
+
+    public string InviterSubject { get; set; } = "";
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset ExpiresAt { get; set; }
+
+    public DateTimeOffset? ConsumedAt { get; set; }
+
+    public DateTimeOffset? RevokedAt { get; set; }
+}
+
 /// <summary>Resultado confirmado de um cadastro idempotente (T09.6.11). Só valores não reversíveis; nenhum dado pessoal.</summary>
 internal sealed class AdminIdempotencyRecord
 {
@@ -133,6 +155,8 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
 
     public DbSet<AdminIdempotencyRecord> AdminIdempotencyKeys => Set<AdminIdempotencyRecord>();
 
+    public DbSet<InvitationRecord> Invitations => Set<InvitationRecord>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(Schema);
@@ -176,7 +200,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             // Sem chave estrangeira: o evento de uma tentativa pode se referir a identidade inexistente, e a auditoria não pode depender da linha auditada.
             e.ToTable("admin_audit_events", t =>
             {
-                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser')");
+                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation')");
                 t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                 t.HasCheckConstraint("ck_admin_audit_confirmed", "(result = 'Succeeded') = confirmed_change"); // Succeeded só junto da alteração confirmada; tentativas nunca
                 t.HasCheckConstraint("ck_admin_audit_actor", "actor_issuer ~ '^[\x21-\x7E]+$' AND actor_subject ~ '^[\x21-\x7E]+$' AND correlation_id ~ '^[\x21-\x7E]+$'");
@@ -220,6 +244,31 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.HasIndex(x => x.PersonId).IsUnique().HasDatabaseName("ux_admin_idem_person_id");
             e.HasIndex(x => x.ActorId).HasDatabaseName("ix_admin_idem_actor");
             e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_admin_idem_identity");
+        });
+
+        modelBuilder.Entity<InvitationRecord>(e =>
+        {
+            e.ToTable("invitations", t =>
+            {
+                t.HasCheckConstraint("ck_invitations_token_hash", "octet_length(token_hash) = 32");
+                t.HasCheckConstraint("ck_invitations_window", "expires_at > created_at");
+                t.HasCheckConstraint("ck_invitations_final_state", "NOT (consumed_at IS NOT NULL AND revoked_at IS NOT NULL)");
+                t.HasCheckConstraint("ck_invitations_email", "email = lower(email) AND char_length(email) BETWEEN 3 AND 254");
+                t.HasCheckConstraint("ck_invitations_actor", "inviter_issuer ~ '^[\x21-\x7E]+$' AND inviter_subject ~ '^[\x21-\x7E]+$'");
+            });
+            e.HasKey(x => x.InvitationId).HasName("pk_invitations");
+            e.Property(x => x.InvitationId).HasColumnName("invitation_id").ValueGeneratedNever();
+            e.Property(x => x.Email).HasColumnName("email").HasMaxLength(254).IsRequired();
+            e.Property(x => x.TokenHash).HasColumnName("token_hash").IsRequired();
+            e.Property(x => x.InviterIssuer).HasColumnName("inviter_issuer").HasMaxLength(256).IsRequired();
+            e.Property(x => x.InviterSubject).HasColumnName("inviter_subject").HasMaxLength(256).IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
+            e.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+            e.Property(x => x.ConsumedAt).HasColumnName("consumed_at");
+            e.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+            e.HasIndex(x => x.TokenHash).IsUnique().HasDatabaseName("ux_invitations_token_hash");
+            e.HasIndex(x => new { x.Email, x.CreatedAt }).HasDatabaseName("ix_invitations_email_created");
+            e.HasIndex(x => new { x.CreatedAt, x.InvitationId }).HasDatabaseName("ix_invitations_created");
         });
 
         modelBuilder.Entity<UsernameReservation>(e =>
