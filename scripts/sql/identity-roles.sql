@@ -1,0 +1,40 @@
+-- Papéis de MENOR PRIVILÉGIO do módulo de identidades no PostgreSQL EXCLUSIVO do AccessGateway (T09.5.15). PREPARADO — não aplicado em produção.
+-- Executar como DONO do banco (o papel das migrations), DEPOIS das migrations, com:  psql -v ON_ERROR_STOP=1 -f identity-roles.sql <banco>
+-- Idempotente. Cria os papéis SEM login e SEM senha: o operador habilita cada um depois, com a senha vinda de arquivo de secret
+--   ALTER ROLE agw_api LOGIN PASSWORD '...';   (por \password ou por arquivo; nunca em linha de comando nem em log)
+-- Papéis (nenhum é superusuário, nem cria banco/papel, nem herda):
+--   agw_api      API administrativa: cria/edita identidades e REGISTRA intenções (INSERT em provisioning_operations). Não altera nem apaga operações.
+--   agw_worker   executor/reconciliador: LÊ identidades só pela visão sem CPF; adquire/conclui operações (UPDATE só das colunas de estado). Nunca lê CPF.
+--   agw_monitor  monitoramento: somente leitura dos metadados da fila (sem lease_token, sem identidades).
+-- Ninguém recebe DELETE/TRUNCATE (os gatilhos já os proíbem). PUBLIC não tem acesso ao banco nem ao esquema.
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'agw_api')     THEN CREATE ROLE agw_api     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT; END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'agw_worker')  THEN CREATE ROLE agw_worker  NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT; END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'agw_monitor') THEN CREATE ROLE agw_monitor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT; END IF;
+  EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO agw_api, agw_worker, agw_monitor', current_database());
+END $$;
+
+REVOKE ALL ON SCHEMA identity FROM PUBLIC;
+GRANT USAGE ON SCHEMA identity TO agw_api, agw_worker, agw_monitor;
+
+-- Visão que o worker usa para montar o perfil do diretório: SEM nenhuma coluna de CPF (nem o texto cifrado, nem o HMAC, nem o id da chave).
+CREATE OR REPLACE VIEW identity.identities_for_directory AS
+  SELECT id, username, full_name, email, phone, status, version FROM identity.identities;
+
+-- API
+GRANT SELECT, INSERT, UPDATE ON identity.identities TO agw_api;
+GRANT SELECT, INSERT ON identity.username_reservations TO agw_api;
+GRANT SELECT, INSERT ON identity.provisioning_operations TO agw_api;
+GRANT USAGE ON SEQUENCE identity.provisioning_operations_sequence_seq TO agw_api;
+
+-- WORKER
+GRANT SELECT ON identity.identities_for_directory TO agw_worker;
+GRANT SELECT ON identity.provisioning_operations TO agw_worker; -- inclui lease_token (usado no WHERE da conclusão)
+GRANT UPDATE (state, attempts, next_attempt_at, lease_token, lease_expires_at, last_error_code) ON identity.provisioning_operations TO agw_worker;
+
+-- MONITOR
+GRANT SELECT (operation_id, person_id, kind, state, sequence, attempts, created_at, updated_at, next_attempt_at, lease_expires_at, last_error_code, version, identity_version)
+  ON identity.provisioning_operations TO agw_monitor;
