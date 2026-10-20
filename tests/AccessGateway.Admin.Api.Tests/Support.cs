@@ -285,6 +285,8 @@ internal sealed class ApiLab : IAsyncDisposable
         ["AdminApi:WriteDatabase:SslMode"] = "Disable",
         ["AdminApi:Cpf:EncryptionKeysDirectory"] = Path.Combine(_dir, "cpf"),
         ["AdminApi:Cpf:ActiveKeyId"] = "k1",
+        ["AdminApi:RateLimiting:ReadPermitLimit"] = "100000", // os testes funcionais não são limitados; os testes de limite usam valores baixos
+        ["AdminApi:RateLimiting:WritePermitLimit"] = "100000",
         ["AdminApi:Cpf:HmacKeyFile"] = Path.Combine(_dir, "cpf-hmac.key"),
     };
 

@@ -25,6 +25,24 @@ public sealed class AdminApiOptions
     /// <summary>Chaves de CPF (arquivos protegidos): carregadas só para o caminho de escrita.</summary>
     public CpfOptions Cpf { get; set; } = new();
 
+    /// <summary>Limite de frequência (T09.6.10): janela fixa por administrador (<c>iss</c>+<c>sub</c>), em memória, sem fila.</summary>
+    public RateLimitOptions RateLimiting { get; set; } = new();
+
+    public sealed class RateLimitOptions
+    {
+        /// <summary>Consultas (GET) por janela e por administrador (1–100 000). Padrão 120/min.</summary>
+        public int ReadPermitLimit { get; set; } = 120;
+
+        /// <summary>Comandos (POST/PUT) por janela e por administrador (1–100 000). Padrão 20/min.</summary>
+        public int WritePermitLimit { get; set; } = 20;
+
+        /// <summary>Tamanho da janela fixa em segundos (1–3600). Padrão 60.</summary>
+        public int WindowSeconds { get; set; } = 60;
+
+        /// <summary>Máximo de partições (administradores × política) mantidas em memória (10–100 000). Padrão 1000.</summary>
+        public int MaxPartitions { get; set; } = 1000;
+    }
+
     public sealed class TokenOptions
     {
         /// <summary>Emissor (issuer) exato dos tokens, por exemplo a URL pública do Authelia. HTTPS obrigatório.</summary>
@@ -106,6 +124,12 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
         Db("WriteDatabase", o.WriteDatabase, AdminApiOptions.WriteDatabaseRole);
         if (!string.IsNullOrWhiteSpace(o.Database.PasswordFile) && string.Equals(Path.GetFullPath(o.Database.PasswordFile), Path.GetFullPath(string.IsNullOrWhiteSpace(o.WriteDatabase.PasswordFile) ? "." : o.WriteDatabase.PasswordFile), StringComparison.Ordinal))
             errors.Add("Database e WriteDatabase devem usar arquivos de senha distintos");
+
+        var rl = o.RateLimiting;
+        if (rl.ReadPermitLimit is < 1 or > 100_000) errors.Add("RateLimiting:ReadPermitLimit fora de 1–100000");
+        if (rl.WritePermitLimit is < 1 or > 100_000) errors.Add("RateLimiting:WritePermitLimit fora de 1–100000");
+        if (rl.WindowSeconds is < 1 or > 3600) errors.Add("RateLimiting:WindowSeconds fora de 1–3600");
+        if (rl.MaxPartitions is < 10 or > 100_000) errors.Add("RateLimiting:MaxPartitions fora de 10–100000");
 
         var c = o.Cpf; // chaves de CPF: SOMENTE para o caminho de escrita
         if (string.IsNullOrWhiteSpace(c.EncryptionKeysDirectory) || !Directory.Exists(c.EncryptionKeysDirectory)) errors.Add("Cpf:EncryptionKeysDirectory ausente ou inexistente");

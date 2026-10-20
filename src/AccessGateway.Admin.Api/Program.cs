@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Text.RegularExpressions;
 using System.Net.Mime;
 using AccessGateway.Admin.Api;
@@ -127,6 +128,8 @@ namespace AccessGateway.Admin.Api
             builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 
             builder.Services.AddSingleton<IValidateOptions<AdminApiOptions>, AdminApiOptionsValidator>();
+            builder.Services.TryAddSingleton(TimeProvider.System);
+            builder.Services.AddSingleton(sp => { var r = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.RateLimiting; return new AdminRateLimiter(sp.GetRequiredService<TimeProvider>(), r.ReadPermitLimit, r.WritePermitLimit, TimeSpan.FromSeconds(r.WindowSeconds), r.MaxPartitions); });
             // Falha fechada: a validação roda na partida do host (ValidateOnStart); sem configuração válida o processo não escuta (nada de modo anônimo).
             builder.Services.AddOptions<AdminApiOptions>().Bind(builder.Configuration.GetSection(AdminApiOptions.Section)).ValidateOnStart();
 
@@ -204,6 +207,23 @@ namespace AccessGateway.Admin.Api
             app.UseAuthentication();
             app.UseAuthorization();
 
+            // T09.6.10 — limite de frequência DEPOIS de autenticação e autorização: só requisições já autenticadas como gateway-admin chegam aqui (401/403 não consomem cota).
+            // A partição usa exclusivamente iss+sub do JWT validado. Bloqueada, a requisição NÃO chega ao endpoint (nenhum serviço, PostgreSQL, auditoria ou LDAP).
+            app.Use(async (ctx, next) =>
+            {
+                if (ctx.GetEndpoint()?.Metadata.GetMetadata<AdminRateLimitedMarker>() is null) { await next(); return; }
+                var iss = ctx.User.FindFirst("iss")?.Value;
+                var sub = ctx.User.FindFirst("sub")?.Value;
+                if (string.IsNullOrEmpty(iss) || string.IsNullOrEmpty(sub)) { await WriteProblem(ctx, StatusCodes.Status403Forbidden, "actor-unidentified", "Não foi possível identificar o administrador autenticado."); return; }
+                var policy = HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method) || HttpMethods.IsOptions(ctx.Request.Method) ? AdminRatePolicy.AdminRead : AdminRatePolicy.AdminWrite;
+                var decision = ctx.RequestServices.GetRequiredService<AdminRateLimiter>().TryAcquire(policy, iss, sub);
+                if (decision.Allowed) { await next(); return; }
+                ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("AdminApi.RateLimit")
+                    .LogWarning("rate-limited policy={Policy} partition={Partition} reason={Reason}", policy, decision.PartitionTag, decision.CapacityExceeded ? "capacity" : "limit"); // prefixo do hash, nunca iss/sub
+                ctx.Response.Headers.RetryAfter = decision.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                await WriteProblem(ctx, StatusCodes.Status429TooManyRequests, "rate-limit-exceeded", "Limite de requisições excedido. Tente novamente mais tarde.");
+            });
+
             app.MapGet("/health", () => Results.Json(new { status = "ok" })).AllowAnonymous();
             app.MapGet("/health/ready", async ([FromKeyedServices("read")] NpgsqlDataSource ds, CancellationToken ct) =>
             {
@@ -219,7 +239,7 @@ namespace AccessGateway.Admin.Api
                 }
             }).AllowAnonymous();
 
-            var users = app.MapGroup("/api/admin/users").RequireAuthorization(AdminApiPolicies.Admin);
+            var users = app.MapGroup("/api/admin/users").RequireAuthorization(AdminApiPolicies.Admin).WithMetadata(new AdminRateLimitedMarker());
             users.MapGet("/{id}", async (string id, IAdminIdentityReader svc, ILoggerFactory lf, HttpContext http, CancellationToken ct) =>
             {
                 if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return Problem(400, "invalid-id", "Identificador inválido.");
@@ -518,7 +538,7 @@ namespace AccessGateway.Admin.Api
                 return Results.Json(new AdminAuditListResponse(
                     listed.Items.Select(e => new AdminAuditEventResponse(e.EventId, e.OccurredAt, e.ActorIssuer, e.ActorSubject, e.PersonId, e.Operation, e.Result, e.CorrelationId, e.ErrorCode, e.ConfirmedChange)).ToArray(),
                     page, pageSize, listed.TotalCount, totalPages));
-            }).RequireAuthorization(AdminApiPolicies.Admin);
+            }).RequireAuthorization(AdminApiPolicies.Admin).WithMetadata(new AdminRateLimitedMarker());
             return app;
         }
 
