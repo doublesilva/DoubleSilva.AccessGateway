@@ -130,7 +130,7 @@ Assert.Equal(1, await db.ScalarAsync<long>("SELECT version FROM identity.identit
         Assert.Equal(2, await Count(db, "NOT confirmed_change"));
         Assert.Throws<ArgumentException>(() => writer.RecordAttemptAsync(E(), AdminAuditResult.Succeeded, null, null).GetAwaiter().GetResult()); // Succeeded é exclusivo da transação da alteração
 
-        await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList()[^2]); // sem a tabela
+        await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList().BeforeMigration("AdminAuditEvents")); // sem a tabela
         Assert.False(await writer.RecordAttemptAsync(E(), AdminAuditResult.Failed, null, "StorageFailure")); // falha vira false, não exceção
     }
 
@@ -148,7 +148,7 @@ Assert.Equal(1, await db.ScalarAsync<long>("SELECT version FROM identity.identit
         var objects = await db.ScalarAsync<string>(objectsSql);
         var funcs = await db.ScalarAsync<string>("SELECT string_agg(proname, ',' ORDER BY proname) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='identity' AND proname NOT LIKE '%admin_audit%'");
 
-        await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList()[^2]);
+        await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList().BeforeMigration("AdminAuditEvents"));
         Assert.Equal(0, await db.ScalarAsync<long>("SELECT count(*) FROM information_schema.tables WHERE table_schema='identity' AND table_name='admin_audit_events'"));
         Assert.Equal(0, await db.ScalarAsync<long>("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='identity' AND proname LIKE '%admin_audit%'")); // função do gatilho também removida
         Assert.Equal(ids, await db.ScalarAsync<string>("SELECT string_agg(id::text || version::text, ',' ORDER BY id) FROM identity.identities"));

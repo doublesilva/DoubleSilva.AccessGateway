@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Net.Mime;
 using AccessGateway.Admin.Api;
 using AccessGateway.Identity.Application;
@@ -29,6 +30,12 @@ namespace AccessGateway.Admin.Api
     /// <summary>Resumo do provisionamento (derivado da outbox). Sem posse, tokens, erros internos, CPF ou dados pessoais.</summary>
     public sealed record AdminProvisioningResponse(Guid PersonId, long IdentityVersion, string OverallStatus, string? LastOperationType, string? LastOperationStatus, DateTimeOffset? LastOperationAt,
         int PendingCount, int ProcessingCount, int FailedCount, int ReconciliationRequiredCount, long? LastSucceededIdentityVersion, string Source, string Message);
+
+    /// <summary>Evento de auditoria na consulta administrativa: somente estes campos (sem nome, e-mail, CPF, telefone, corpo, token ou exceção).</summary>
+    public sealed record AdminAuditEventResponse(Guid EventId, DateTimeOffset OccurredAt, string ActorIssuer, string ActorSubject, Guid? PersonId, string Operation, string Result,
+        string CorrelationId, string? ErrorCode, bool ConfirmedChange);
+
+    public sealed record AdminAuditListResponse(IReadOnlyList<AdminAuditEventResponse> Items, int Page, int PageSize, long TotalCount, int TotalPages);
 
     /// <summary>Entrada do cadastro. Todas as validações e normalizações são do domínio (nenhuma regra aqui).</summary>
     public sealed record CreateUserRequest(string? FullName, string? Username, string? Email, string? Cpf, string? Phone)
@@ -127,6 +134,7 @@ namespace AccessGateway.Admin.Api
             builder.Services.AddKeyedSingleton("read", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.Database, "agw-admin-api"));
             builder.Services.AddKeyedSingleton("write", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.WriteDatabase, "agw-admin-api-write"));
             builder.Services.AddSingleton<IAdminIdentityReader>(sp => new AdminIdentityReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("read"))); // leitura pela visão sem CPF
+            builder.Services.AddSingleton<IAdminAuditReader>(sp => new AdminAuditReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("read"))); // histórico: visão própria, papel agw_api_ro
             builder.Services.AddSingleton(sp => new AdminAuditWriter(sp.GetRequiredKeyedService<NpgsqlDataSource>("write"))); // auditoria: conexão de escrita (agw_api), só INSERT
             builder.Services.AddSingleton<ICpfProtector>(sp =>
             {
@@ -414,6 +422,103 @@ namespace AccessGateway.Admin.Api
                     s.PendingCount, s.ProcessingCount, s.FailedCount, s.ReconciliationRequiredCount, s.LastSucceededIdentityVersion, "outbox",
                     "Estado derivado apenas da fila de provisionamento (outbox) no PostgreSQL. Não consulta o LLDAP nem o Authelia e não indica se o acesso está efetivamente liberado ou bloqueado."));
             });
+            app.MapGet("/api/admin/audit-events", async (HttpContext http, IAdminAuditReader reader, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                // Eventos de auditoria são sensíveis (revelam atividade administrativa): só gateway-admin, consulta estrita e sem eco dos valores.
+                var invalid = new HashSet<string>(StringComparer.Ordinal); // só NOMES de parâmetros conhecidos
+                var known = new[] { "personId", "actorSubject", "actorIssuer", "operation", "result", "from", "through", "page", "pageSize" };
+                foreach (var key in http.Request.Query.Keys)
+                    if (!known.Contains(key, StringComparer.Ordinal)) invalid.Add("unknownParameter"); // nome desconhecido: não é devolvido
+
+                string? One(string name)
+                {
+                    var v = http.Request.Query[name];
+                    if (v.Count > 1) { invalid.Add(name); return null; }
+                    if (v.Count == 1 && string.IsNullOrEmpty(v[0])) { invalid.Add(name); return null; }
+                    return v.Count == 0 ? null : v[0];
+                }
+
+                Guid? personId = null;
+                var personText = One("personId");
+                if (personText is not null)
+                {
+                    if (Guid.TryParseExact(personText, "D", out var g) && g != Guid.Empty) personId = g;
+                    else invalid.Add("personId");
+                }
+
+                string? Ident(string name)
+                {
+                    var s = One(name);
+                    if (s is null) return null;
+                    if (s.Length > AdminAuditQuery.MaxIdentifierLength || !s.All(c => c is >= '\x21' and <= '\x7E')) { invalid.Add(name); return null; }
+                    return s;
+                }
+
+                var issuer = Ident("actorIssuer");
+                var subject = Ident("actorSubject");
+                if ((issuer is null) != (subject is null) && !invalid.Contains("actorIssuer") && !invalid.Contains("actorSubject")) { invalid.Add("actorIssuer"); invalid.Add("actorSubject"); } // sempre juntos
+
+                AdminAuditOperation? operation = null;
+                var opText = One("operation");
+                if (opText is not null)
+                {
+                    if (Enum.TryParse<AdminAuditOperation>(opText, ignoreCase: false, out var op) && Enum.IsDefined(op) && !char.IsDigit(opText[0])) operation = op;
+                    else invalid.Add("operation");
+                }
+
+                AdminAuditResult? result = null;
+                var resText = One("result");
+                if (resText is not null)
+                {
+                    if (Enum.TryParse<AdminAuditResult>(resText, ignoreCase: false, out var r) && Enum.IsDefined(r) && !char.IsDigit(resText[0])) result = r;
+                    else invalid.Add("result");
+                }
+
+                DateTimeOffset? Utc(string name)
+                {
+                    var s = One(name);
+                    if (s is null) return null;
+                    // ISO 8601 estrito em UTC explícito (Z ou +00:00): nada de fuso local ou interpretação cultural
+                    if (!Regex.IsMatch(s, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]00:00)$", RegexOptions.CultureInvariant)
+                        || !DateTimeOffset.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) || d.Offset != TimeSpan.Zero) { invalid.Add(name); return null; }
+                    return d;
+                }
+
+                var from = Utc("from");
+                var through = Utc("through");
+                int Int(string name, int def, int min, int max)
+                {
+                    var s = One(name);
+                    if (s is null) return def;
+                    if (!int.TryParse(s, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) || n < min || n > max) { invalid.Add(name); return def; }
+                    return n;
+                }
+
+                var page = Int("page", 1, 1, AdminAuditQuery.MaxPage);
+                var pageSize = Int("pageSize", 20, 1, AdminAuditQuery.MaxPageSize);
+                var query = new AdminAuditQuery(personId, issuer, subject, operation, result, from, through, page, pageSize);
+                if (invalid.Count == 0 && !query.IsValid()) // datas fora do intervalo permitido, intervalo invertido ou longo demais
+                {
+                    if (from is not null && through is not null && from > through) { invalid.Add("from"); invalid.Add("through"); }
+                    else if (from is not null && through is not null && through - from > AdminAuditQuery.MaxSpan) { invalid.Add("from"); invalid.Add("through"); }
+                    else { if (from is not null) invalid.Add("from"); if (through is not null) invalid.Add("through"); }
+                }
+
+                if (invalid.Count > 0)
+                    return Results.Json(new ProblemDetails
+                    {
+                        Status = 400, Title = "Parâmetros de consulta inválidos.", Type = "urn:accessgateway:problem:invalid-query",
+                        Extensions = { ["parameters"] = invalid.Order(StringComparer.Ordinal).ToArray() },
+                    }, statusCode: 400, contentType: "application/problem+json");
+
+                var listed = await reader.ListAsync(query, ct);
+                lf.CreateLogger("AdminApi").LogInformation("admin-audit-query result={Result} count={Count}", listed.Outcome, listed.Items.Count); // nunca os valores dos filtros nem os eventos
+                if (listed.Outcome != AdminReadOutcome.Found) return Problem(503, "unavailable", "Serviço temporariamente indisponível."); // nunca vira "histórico vazio"
+                var totalPages = (int)((listed.TotalCount + pageSize - 1) / pageSize);
+                return Results.Json(new AdminAuditListResponse(
+                    listed.Items.Select(e => new AdminAuditEventResponse(e.EventId, e.OccurredAt, e.ActorIssuer, e.ActorSubject, e.PersonId, e.Operation, e.Result, e.CorrelationId, e.ErrorCode, e.ConfirmedChange)).ToArray(),
+                    page, pageSize, listed.TotalCount, totalPages));
+            }).RequireAuthorization(AdminApiPolicies.Admin);
             return app;
         }
 

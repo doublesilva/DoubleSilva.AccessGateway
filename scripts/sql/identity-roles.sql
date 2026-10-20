@@ -69,3 +69,9 @@ GRANT SELECT ON identity.provisioning_status_for_admin_read TO agw_api_ro;
 -- agw_api_ro, agw_worker e agw_monitor: NENHUM privilégio na tabela. Quem administra o esquema (dono/migrations) é outro papel; um dono ou superusuário do banco
 -- ainda pode alterar ou apagar eventos (a tabela não é "imutável" contra eles).
 GRANT INSERT ON identity.admin_audit_events TO agw_api;
+
+-- ===== T09.6.9 — consulta do histórico de auditoria =====
+-- agw_api_ro lê SOMENTE a visão identity.admin_audit_events_for_read (migration AdminAuditEventsReadView; mesmas 10 colunas autorizadas, sem dados pessoais).
+-- A visão pertence ao dono da tabela e executa com os privilégios dele: o papel NÃO recebe SELECT na tabela identity.admin_audit_events.
+-- agw_api continua só com INSERT na tabela; agw_worker, agw_monitor e PUBLIC continuam sem acesso a tabela e visão.
+GRANT SELECT ON identity.admin_audit_events_for_read TO agw_api_ro;

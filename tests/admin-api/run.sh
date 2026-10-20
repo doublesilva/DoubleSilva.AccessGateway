@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# T09.6.5 (sobre T09.6.1–T09.6.4) — API administrativa: consulta segregada (agw_api_ro), cadastro, edição, status, listagem, estado de provisionamento e auditoria (agw_api + chaves de CPF fictícias): testes em processo contra PostgreSQL 17 (papel agw_api_ro) e Authelia 4.39.28 (OIDC, fluxo authorization code + PKCE) DESCARTÁVEIS.
+# T09.6.5 (sobre T09.6.1–T09.6.4) — API administrativa: consulta segregada (agw_api_ro), cadastro, edição, status, listagem, estado de provisionamento, auditoria e consulta do histórico (agw_api + chaves de CPF fictícias): testes em processo contra PostgreSQL 17 (papel agw_api_ro) e Authelia 4.39.28 (OIDC, fluxo authorization code + PKCE) DESCARTÁVEIS.
 # Rede Docker interna sem saída, segredos por ARQUIVO, só dados fictícios. Não acessa o Home Server, a produção, o LLDAP real, o Authelia real nem o PostgreSQL do Saldo360.
 #   1 build com -warnaserror (API e testes); 2 laboratório; 3 xUnit da API (0 ignorados); 4 segredos nos logs/inspect e arquivos protegidos intocados
 set -Eeuo pipefail
@@ -11,7 +11,7 @@ HOST_REPO=$(pwd -W 2>/dev/null || pwd)
 SDK=mcr.microsoft.com/dotnet/sdk:10.0
 PG=postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24   # postgres:17-alpine
 ID="agwapi-$$"
-OUT=.tmp/t09.6.8; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
+OUT=.tmp/t09.6.9; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
 PASS=0; FAIL=0
 ok() { printf '[PASS] %s\n' "$1" | tee -a "$OUT/run.log"; PASS=$((PASS + 1)); }
 bad() { printf '[FAIL] %s\n' "$1" | tee -a "$OUT/run.log"; FAIL=$((FAIL + 1)); }
