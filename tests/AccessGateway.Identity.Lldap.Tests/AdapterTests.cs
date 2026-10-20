@@ -11,16 +11,16 @@ public class AdapterTests(LdapLab lab)
 {
     private static DirectoryProfile Profile(string user, string name = "Pessoa Ficticia", string? phone = null) => new(user, name, $"{user}@example.test", phone);
 
-    private static IdentityView View(string user, Guid person, long version = 1, string name = "Pessoa Ficticia", string? phone = null)
-        => new(person, user, name, $"{user}@example.test", phone, IdentityStatus.Pending, default, default, version);
+    private static ProvisioningIdentity View(string user, Guid person, long version = 1, string name = "Pessoa Ficticia", string? phone = null)
+        => new(person, user, name, $"{user}@example.test", phone, IdentityStatus.Pending, version);
 
     private static ProvisioningOperation Op(ProvisioningKind kind, Guid person, long version)
         => new(Guid.NewGuid(), person, kind, ProvisioningState.ReconciliationRequired, 1, 1, default, default, default, null, "Timeout", 3, version);
 
-    private static async Task<DirectoryObservation> Read(LldapDirectory dir, ProvisioningKind kind, IdentityView v)
+    private static async Task<DirectoryObservation> Read(LldapDirectory dir, ProvisioningKind kind, ProvisioningIdentity v)
         => await new LldapDirectoryReader(dir).ReadAsync(new DirectoryLookup(v.PersonId, kind, v), default);
 
-    private static ReconciliationDecision Decide(ProvisioningKind kind, IdentityView v, long opVersion, DirectoryObservation obs)
+    private static ReconciliationDecision Decide(ProvisioningKind kind, ProvisioningIdentity v, long opVersion, DirectoryObservation obs)
         => ReconciliationEvidence.Assess(Op(kind, v.PersonId, opVersion), v, obs).Decision;
 
     private async Task<(LldapDirectory Dir, LldapDirectoryWriter W, string User, Guid Person)> Created(string prefix = "w", Guid? person = null)

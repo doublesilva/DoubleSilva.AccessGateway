@@ -19,7 +19,7 @@ public sealed record ProvisioningWork(
     ProvisioningKind Kind,
     long OperationIdentityVersion,
     int Attempt,
-    IdentityView Identity,
+    ProvisioningIdentity Identity,
     AccessState? DesiredAccess)
 {
     public bool IsLatest => Identity.Version == OperationIdentityVersion;

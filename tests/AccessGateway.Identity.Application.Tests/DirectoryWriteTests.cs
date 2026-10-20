@@ -16,10 +16,10 @@ public class DirectoryWriterContractTests
         return (d, new FakeDirectoryWriter(d), new FakeDirectoryReader(d));
     }
 
-    private static IdentityView View(string user = "ana", string name = "Ana Ficticia", string email = "ana@example.test", long version = 1, Guid? person = null)
-        => new(person ?? P1, user, name, email, null, IdentityStatus.Pending, default, default, version);
+    private static ProvisioningIdentity View(string user = "ana", string name = "Ana Ficticia", string email = "ana@example.test", long version = 1, Guid? person = null)
+        => new(person ?? P1, user, name, email, null, IdentityStatus.Pending, version);
 
-    private static async Task<DirectoryObservation> Read(FakeDirectoryReader r, ProvisioningKind kind, IdentityView v)
+    private static async Task<DirectoryObservation> Read(FakeDirectoryReader r, ProvisioningKind kind, ProvisioningIdentity v)
         => await r.ReadAsync(new DirectoryLookup(v.PersonId, kind, v), default);
 
     private static DirectoryWriteStatus Status(Task<DirectoryWriteResult> t) => t.GetAwaiter().GetResult().Status;
@@ -278,9 +278,9 @@ public class DirectoryProvisioningFlowTests
         return new Rig
         {
             Lab = lab, Dir = dir, Writer = writer, Queue = queue, Log = log,
-            Processor = new ProvisioningProcessor(queue, lab.Service, new DirectoryProvisioningExecutor(writer),
+            Processor = new ProvisioningProcessor(queue, lab.Reader, new DirectoryProvisioningExecutor(writer),
                 new ProvisioningProcessorOptions { Retry = new RetryPolicy { MaxAttempts = 3, InitialDelay = TimeSpan.FromMilliseconds(1), MaxDelay = TimeSpan.FromMilliseconds(5) } }, null, new FixedJitter(0.5), log),
-            Reconciler = new ReconciliationProcessor(queue, lab.Service, new FakeDirectoryReader(dir), null, log),
+            Reconciler = new ReconciliationProcessor(queue, lab.Reader, new FakeDirectoryReader(dir), null, log),
         };
     }
 
@@ -411,7 +411,7 @@ public class DirectoryProvisioningFlowTests
         var outcome = (await r.Processor.ProcessNextAsync())!;
         Assert.Equal((ProcessingResult.Failed, "TechnicalAccount"), (outcome.Result, outcome.Code));
         Assert.Null(await r.Processor.ProcessNextAsync());
-        Assert.Equal(DirectoryAccountState.ConflictingAccount, (await new FakeDirectoryReader(r.Dir).ReadAsync(new DirectoryLookup(v1.PersonId, ProvisioningKind.CreateUser, v1), default)).Account);
+        Assert.Equal(DirectoryAccountState.ConflictingAccount, (await new FakeDirectoryReader(r.Dir).ReadAsync(new DirectoryLookup(v1.PersonId, ProvisioningKind.CreateUser, v1.ToProvisioning()), default)).Account);
     }
 
     [PgFact]

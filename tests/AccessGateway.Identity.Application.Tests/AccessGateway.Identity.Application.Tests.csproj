@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AccessGateway.Identity.Application\AccessGateway.Identity.Application.csproj" />
+    <ProjectReference Include="..\..\src\AccessGateway.Identity.Provisioning\AccessGateway.Identity.Provisioning.csproj" />
   </ItemGroup>
 
 </Project>

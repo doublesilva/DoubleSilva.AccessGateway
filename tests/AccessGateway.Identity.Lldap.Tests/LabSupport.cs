@@ -1,3 +1,4 @@
+using AccessGateway.Identity.Application.Provisioning;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -208,6 +209,7 @@ public sealed class PgLab : IAsyncDisposable
         DataSource = ds;
         Queue = new ProvisioningStore(ds);
         var keys = new Dictionary<string, byte[]> { ["k2026a"] = Enumerable.Range(0, 32).Select(n => (byte)(n * 5 + 7)).ToArray() };
+        Reader = new StoreProvisioningIdentityReader(new ProvisioningIdentityStore(ds));
         Service = new IdentityService(new IdentityStore(ds), new CpfProtector(CpfKeyring.Create(keys, "k2026a", Enumerable.Range(0, 32).Select(n => (byte)(n * 11 + 3)).ToArray())));
     }
 
@@ -216,6 +218,8 @@ public sealed class PgLab : IAsyncDisposable
     public ProvisioningStore Queue { get; }
 
     public IdentityService Service { get; }
+
+    public StoreProvisioningIdentityReader Reader { get; }
 
     public static async Task<PgLab> CreateAsync()
     {

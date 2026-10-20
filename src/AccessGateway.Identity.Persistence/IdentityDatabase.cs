@@ -23,6 +23,14 @@ public static class IdentityDatabase
         await db.Database.MigrateAsync(cancellationToken);
     }
 
+
+    /// <summary>Leva o módulo exatamente até <paramref name="targetMigration"/> (para cima ou para baixo). Operação de manutenção/teste.</summary>
+    public static async Task MigrateToAsync(NpgsqlDataSource dataSource, string targetMigration, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetMigration);
+        await using var db = CreateContext(dataSource);
+        await db.GetService<IMigrator>().MigrateAsync(targetMigration, cancellationToken);
+    }
     /// <summary>Reverte o módulo até <paramref name="targetMigration"/> (<c>"0"</c> = tudo). Operação de manutenção, nunca de runtime.</summary>
     public static async Task RevertAsync(NpgsqlDataSource dataSource, string targetMigration, CancellationToken cancellationToken = default)
     {

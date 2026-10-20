@@ -20,9 +20,8 @@ END $$;
 REVOKE ALL ON SCHEMA identity FROM PUBLIC;
 GRANT USAGE ON SCHEMA identity TO agw_api, agw_worker, agw_monitor;
 
--- Visão que o worker usa para montar o perfil do diretório: SEM nenhuma coluna de CPF (nem o texto cifrado, nem o HMAC, nem o id da chave).
-CREATE OR REPLACE VIEW identity.identities_for_directory AS
-  SELECT id, username, full_name, email, phone, status, version FROM identity.identities;
+-- A visão identity.identities_for_directory (sem nenhuma coluna de CPF) é criada pela MIGRATION ProvisioningIdentityView (T09.5.16); este script só concede acesso a ela.
+-- Endurecimento: nada é concedido a PUBLIC (tabelas, visão, sequências e funções do esquema, inclusive os objetos futuros do dono); os papéis não criam objetos no esquema.
 
 -- API
 GRANT SELECT, INSERT, UPDATE ON identity.identities TO agw_api;
@@ -38,3 +37,12 @@ GRANT UPDATE (state, attempts, next_attempt_at, lease_token, lease_expires_at, l
 -- MONITOR
 GRANT SELECT (operation_id, person_id, kind, state, sequence, attempts, created_at, updated_at, next_attempt_at, lease_expires_at, last_error_code, version, identity_version)
   ON identity.provisioning_operations TO agw_monitor;
+
+-- ENDURECIMENTO (T09.5.16): sem EXECUTE para PUBLIC nas funções do esquema (os gatilhos continuam disparando: o privilégio só é checado na criação do gatilho);
+-- objetos futuros do dono não nascem acessíveis a PUBLIC.
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA identity FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA identity FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA identity FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA identity REVOKE ALL ON TABLES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA identity REVOKE ALL ON SEQUENCES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA identity REVOKE ALL ON FUNCTIONS FROM PUBLIC;

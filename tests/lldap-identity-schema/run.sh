@@ -182,7 +182,7 @@ grep -qiE 'alice@|carol@|rick@|00000000000' "$OUT/script.log" && bad "dado pesso
 
 echo "== compatibilidade: adaptadores da T09.5.10 sobre o esquema criado pelo script (LLDAP A)"
 docker run --rm -v "$HOST_REPO:/repo:ro" -v "$ID-work:/w" "$SDK" sh -c '
-  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Identity.Provisioning.Lldap src/AccessGateway.Lldap tests/AccessGateway.Identity.Lldap.Tests | tar xf - -C /w &&
+  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Identity.Provisioning src/AccessGateway.Identity.Provisioning.Lldap src/AccessGateway.Lldap tests/AccessGateway.Identity.Lldap.Tests | tar xf - -C /w &&
   cd /w && dotnet build tests/AccessGateway.Identity.Lldap.Tests -c Release --nologo -v q -warnaserror' > "$OUT/build.log" 2>&1 && ok "build dos adaptadores e testes com -warnaserror" || { bad "build"; tail -10 "$OUT/build.log"; exit 1; }
 docker run --rm --network "$ID" -v "$ID-work:/w" -v "$ID-sec:/secrets:ro" -v "$ID-state:/state" -e LLDAP_HOST=lldap -e GATEWAY_SCHEMA_PREAPPLIED=1 \
   "$SDK" dotnet vstest /w/tests/AccessGateway.Identity.Lldap.Tests/bin/Release/net10.0/AccessGateway.Identity.Lldap.Tests.dll --TestCaseFilter:"FullyQualifiedName~AdapterTests" --logger:"console;verbosity=normal" > "$OUT/tests-adapters.log" 2>&1 || true

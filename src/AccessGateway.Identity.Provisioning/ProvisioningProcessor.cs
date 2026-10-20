@@ -17,14 +17,14 @@ namespace AccessGateway.Identity.Application.Provisioning;
 public sealed partial class ProvisioningProcessor
 {
     private readonly ProvisioningStore _store;
-    private readonly IIdentityService _identities;
+    private readonly IProvisioningIdentityReader _identities;
     private readonly IProvisioningExecutor _executor;
     private readonly ProvisioningProcessorOptions _options;
     private readonly TimeProvider _clock;
     private readonly IJitterSource _jitter;
     private readonly IProvisioningLog _log;
 
-    public ProvisioningProcessor(ProvisioningStore store, IIdentityService identities, IProvisioningExecutor executor,
+    public ProvisioningProcessor(ProvisioningStore store, IProvisioningIdentityReader identities, IProvisioningExecutor executor,
         ProvisioningProcessorOptions? options = null, TimeProvider? clock = null, IJitterSource? jitter = null, IProvisioningLog? log = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -66,13 +66,12 @@ public sealed partial class ProvisioningProcessor
         var op = lease.Operation;
 
         // 1) dados atuais pelo PersonId. Falha de LEITURA acontece antes de qualquer efeito externo ⇒ é transitória.
-        IdentityView? identity = null;
+        ProvisioningIdentity? identity = null;
         string? readFailure = null;
         try
         {
-            var read = await _identities.GetAsync(op.PersonId, cancellationToken);
-            if (read.Succeeded) identity = read.Value;
-            else readFailure = read.Error == ApplicationError.NotFound ? "IdentityNotFound" : "IdentityReadFailed";
+            identity = await _identities.GetAsync(op.PersonId, cancellationToken);
+            if (identity is null) readFailure = "IdentityNotFound"; // ausência confirmada pela leitura; falha de leitura é exceção e vira IdentityReadFailed
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

@@ -28,8 +28,8 @@ public class EvidenceTests
     private static ProvisioningOperation Op(ProvisioningKind kind, long identityVersion)
         => new(Guid.NewGuid(), Guid.NewGuid(), kind, ProvisioningState.ReconciliationRequired, 1, 1, default, default, default, null, "Timeout", 3, identityVersion);
 
-    private static IdentityView Identity(long version, IdentityStatus status = IdentityStatus.Pending)
-        => new(Guid.NewGuid(), "pessoa", "Pessoa Ficticia", "pessoa@example.test", null, status, default, default, version);
+    private static ProvisioningIdentity Identity(long version, IdentityStatus status = IdentityStatus.Pending)
+        => new(Guid.NewGuid(), "pessoa", "Pessoa Ficticia", "pessoa@example.test", null, status, version);
 
     private static (ReconciliationDecision, string) Assess(ProvisioningKind kind, long opVersion, long identityVersion, DirectoryObservation obs, IdentityStatus status = IdentityStatus.Pending)
         => ReconciliationEvidence.Assess(Op(kind, opVersion), Identity(identityVersion, status), obs);
@@ -122,8 +122,8 @@ public class ReconciliationTests
         return new Rig
         {
             Lab = lab, Queue = queue, Executor = executor, Reader = reader, Log = log,
-            Processor = new ProvisioningProcessor(queue, lab.Service, executor, new ProvisioningProcessorOptions { Retry = Policy }, new ManualTime(), new FixedJitter(0.5), log),
-            Reconciler = new ReconciliationProcessor(queue, lab.Service, reader, options, log),
+            Processor = new ProvisioningProcessor(queue, lab.Reader, executor, new ProvisioningProcessorOptions { Retry = Policy }, new ManualTime(), new FixedJitter(0.5), log),
+            Reconciler = new ReconciliationProcessor(queue, lab.Reader, reader, options, log),
         };
     }
 

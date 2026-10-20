@@ -91,7 +91,7 @@ public class ProcessorPolicyTests
     [Fact]
     public void Contexto_de_execucao_nao_expoe_dados_pessoais_no_texto()
     {
-        var view = new IdentityView(Guid.NewGuid(), "ana", "Ana Ficticia", "ana@example.test", "+5551999990001", IdentityStatus.Pending, default, default, 1);
+        var view = new ProvisioningIdentity(Guid.NewGuid(), "ana", "Ana Ficticia", "ana@example.test", "+5551999990001", IdentityStatus.Pending, 1);
         var text = new ProvisioningWork(Guid.NewGuid(), view.PersonId, ProvisioningKind.CreateUser, 1, 1, view, AccessState.Blocked).ToString();
         Assert.DoesNotContain("Ficticia", text);
         Assert.DoesNotContain("example.test", text);
@@ -111,7 +111,7 @@ public class ProcessorTests
         var clock = new ManualTime();
         var log = new RecordingLog();
         var queue = new ProvisioningStore(lab.DataSource);
-        var processor = new ProvisioningProcessor(queue, lab.Service, executor, options ?? new ProvisioningProcessorOptions { Retry = FastPolicy }, clock, new FixedJitter(0.5), log);
+        var processor = new ProvisioningProcessor(queue, lab.Reader, executor, options ?? new ProvisioningProcessorOptions { Retry = FastPolicy }, clock, new FixedJitter(0.5), log);
         return new Rig(lab, executor, clock, log, processor, queue);
     }
 
@@ -453,7 +453,7 @@ public class ProcessorTests
         // "reinício": nova conexão, novos objetos, nenhum estado em memória
         await using var reopened = NpgsqlDataSource.Create(lab.ConnectionString);
         var executor2 = new FakeExecutor();
-        var p2 = new ProvisioningProcessor(new ProvisioningStore(reopened), lab.Service, executor2, new ProvisioningProcessorOptions { Retry = FastPolicy });
+        var p2 = new ProvisioningProcessor(new ProvisioningStore(reopened), lab.Reader, executor2, new ProvisioningProcessorOptions { Retry = FastPolicy });
 
         var outcomes = await p2.ProcessAvailableAsync(10);
         Assert.Equal([b.PersonId], outcomes.Select(o => o.PersonId)); // só B; A continua aguardando decisão

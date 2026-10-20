@@ -3,6 +3,7 @@
     <Project Path="src/AccessGateway.Identity/AccessGateway.Identity.csproj" />
     <Project Path="src/AccessGateway.Identity.Application/AccessGateway.Identity.Application.csproj" />
     <Project Path="src/AccessGateway.Identity.Persistence/AccessGateway.Identity.Persistence.csproj" />
+    <Project Path="src/AccessGateway.Identity.Provisioning/AccessGateway.Identity.Provisioning.csproj" />
     <Project Path="src/AccessGateway.Identity.Provisioning.Lldap/AccessGateway.Identity.Provisioning.Lldap.csproj" />
     <Project Path="src/AccessGateway.Identity.Protection/AccessGateway.Identity.Protection.csproj" />
     <Project Path="src/AccessGateway.Lldap/AccessGateway.Lldap.csproj" />
@@ -13,6 +14,7 @@
     <Project Path="tests/AccessGateway.Identity.Application.Tests/AccessGateway.Identity.Application.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.Persistence.Tests/AccessGateway.Identity.Persistence.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.Lldap.Tests/AccessGateway.Identity.Lldap.Tests.csproj" />
+    <Project Path="tests/AccessGateway.Identity.WorkerComposition.Tests/AccessGateway.Identity.WorkerComposition.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.Protection.Tests/AccessGateway.Identity.Protection.Tests.csproj" />
     <Project Path="tests/AccessGateway.Lldap.Tests/AccessGateway.Lldap.Tests.csproj" />
     <Project Path="tests/AccessGateway.Users.Tests/AccessGateway.Users.Tests.csproj" />

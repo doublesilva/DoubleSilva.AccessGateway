@@ -32,7 +32,7 @@ od -An -tx1 -N24 /dev/urandom | tr -d ' \n' | docker run --rm -i -v "$ID-sec:/s"
 
 echo "== 1. build e conferência do modelo"
 docker run --rm -v "$HOST_REPO:/repo:ro" -v "$ID-work:/w" "$SDK" sh -c '
-  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application tests/AccessGateway.Identity.Tests tests/AccessGateway.Identity.Protection.Tests tests/AccessGateway.Identity.Persistence.Tests tests/AccessGateway.Identity.Application.Tests | tar xf - -C /w &&
+  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Identity.Provisioning tests/AccessGateway.Identity.Tests tests/AccessGateway.Identity.Protection.Tests tests/AccessGateway.Identity.Persistence.Tests tests/AccessGateway.Identity.Application.Tests scripts/sql | tar xf - -C /w &&
   cd /w && dotnet tool restore > /dev/null &&
   for t in AccessGateway.Identity.Tests AccessGateway.Identity.Protection.Tests AccessGateway.Identity.Persistence.Tests AccessGateway.Identity.Application.Tests; do dotnet build tests/$t -c Release --nologo -v q -warnaserror || exit 1; done &&
   dotnet ef migrations has-pending-model-changes --project src/AccessGateway.Identity.Persistence --no-build --configuration Release &&
@@ -66,6 +66,6 @@ PW=$(docker run --rm -v "$ID-sec:/s:ro" --entrypoint cat "$SDK" /s/pg.pw)
 grep -qF -- "$PW" "$OUT"/build.log "$OUT"/tests-*.log "$OUT"/script.log 2> /dev/null && bad "senha do PostgreSQL nos logs" || ok "senha do PostgreSQL (arquivo) ausente dos logs dos testes e do build"
 docker logs "$ID-pg" 2>&1 | grep -qF -- "$PW" && bad "senha no log do PostgreSQL" || ok "senha ausente do log do PostgreSQL"
 [ "$SALDO_BEFORE" = "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' saldo360-postgres 2> /dev/null || echo ausente)" ] && ok "PostgreSQL do Saldo360 intacto (mesmo contêiner e início; rede separada)" || bad "Saldo360 mudou"
-[ -z "$(git status --porcelain -- compose.yml authelia caddy lldap scripts src/AccessGateway.Lldap src/AccessGateway.Identity)" ] && ok "produção, LLDAP, Authelia, Caddy e o domínio: nenhuma alteração" || bad "arquivos protegidos alterados"
+[ -z "$(git status --porcelain -- compose.yml authelia caddy lldap scripts/lldap-service-group.sh scripts/lldap-gateway-accounts.sh scripts/authelia-backend.sh src/AccessGateway.Lldap src/AccessGateway.Identity)" ] && ok "produção, LLDAP, Authelia, Caddy e o domínio: nenhuma alteração" || bad "arquivos protegidos alterados"
 printf '\nRESULTADO identity-provisioning: %s PASS, %s FAIL\n' "$PASS" "$FAIL" | tee -a "$OUT/run.log"
 [ "$FAIL" = 0 ]

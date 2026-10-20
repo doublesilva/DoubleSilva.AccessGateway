@@ -69,9 +69,9 @@ public class ProvisioningFlowTests(LdapLab lab)
     private static Guid OpId(ProvisioningKind kind, Guid person, long version) => ProvisioningIds.Intent(kind, person, version).OperationId;
 
     private static ProvisioningProcessor Processor(PgLab pg, LldapDirectoryWriter writer)
-        => new(pg.Queue, pg.Service, new DirectoryProvisioningExecutor(writer));
+        => new(pg.Queue, pg.Reader, new DirectoryProvisioningExecutor(writer));
 
-    private static ReconciliationProcessor Reconciler(PgLab pg, ILldapDirectory dir) => new(pg.Queue, pg.Service, new LldapDirectoryReader(dir));
+    private static ReconciliationProcessor Reconciler(PgLab pg, ILldapDirectory dir) => new(pg.Queue, pg.Reader, new LldapDirectoryReader(dir));
 
     [LabFact]
     public async Task Fluxo_completo_cria_bloqueado_atualiza_e_libera_em_ordem_e_o_Authelia_so_autentica_depois()
@@ -187,7 +187,7 @@ public class ProvisioningFlowTests(LdapLab lab)
         Assert.Equal((ProcessingResult.Failed, "UsernameBelongsToOther"), (outcome.Result, outcome.Code));
         Assert.Empty((await dir.GetUserAsync(foreign)).Attributes); // a conta alheia não foi apropriada
         Assert.Null(await processor.ProcessNextAsync());
-        var obs = await new LldapDirectoryReader(dir).ReadAsync(new DirectoryLookup(v1.PersonId, ProvisioningKind.CreateUser, v1), default);
+        var obs = await new LldapDirectoryReader(dir).ReadAsync(new DirectoryLookup(v1.PersonId, ProvisioningKind.CreateUser, new ProvisioningIdentity(v1.PersonId, v1.Username, v1.FullName, v1.Email, v1.Phone, v1.Status, v1.Version)), default);
         Assert.Equal(DirectoryAccountState.ConflictingAccount, obs.Account);
     }
 }

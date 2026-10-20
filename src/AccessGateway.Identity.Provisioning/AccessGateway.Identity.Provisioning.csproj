@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- T09.5.16: provisionamento de identidades no diretório (executor, processador, reconciliador, contratos de escrita/leitura do diretório e leitor de identidades
+       SEM CPF). Depende SÓ do domínio e da persistência: NÃO referencia AccessGateway.Identity.Protection nem AccessGateway.Identity.Application, para que o
+       worker nunca carregue código nem chaves de CPF (teste de arquitetura em tests/AccessGateway.Identity.WorkerComposition.Tests).
+       Namespace mantido (AccessGateway.Identity.Application.Provisioning) para preservar os contratos públicos já homologados. Requer ICU (domínio). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccessGateway.Identity.Persistence\AccessGateway.Identity.Persistence.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AccessGateway.Identity.Application.Tests" />
+    <InternalsVisibleTo Include="AccessGateway.Identity.Lldap.Tests" />
+  </ItemGroup>
+
+</Project>

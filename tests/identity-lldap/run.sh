@@ -43,7 +43,7 @@ docker run --rm -v "$ID-state:/state" -v "$ID-lldapdata:/data" -v "$ID-autheliad
 
 echo "== 1. build"
 docker run --rm -v "$HOST_REPO:/repo:ro" -v "$ID-work:/w" "$SDK" sh -c '
-  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Identity.Provisioning.Lldap src/AccessGateway.Lldap tests/AccessGateway.Identity.Lldap.Tests tests/AccessGateway.Identity.Application.Tests tests/AccessGateway.Identity.Persistence.Tests | tar xf - -C /w &&
+  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Identity.Provisioning src/AccessGateway.Identity.Provisioning.Lldap src/AccessGateway.Lldap tests/AccessGateway.Identity.Lldap.Tests tests/AccessGateway.Identity.Application.Tests tests/AccessGateway.Identity.Persistence.Tests scripts/sql | tar xf - -C /w &&
   cd /w && dotnet tool restore > /dev/null &&
   for t in AccessGateway.Identity.Lldap.Tests AccessGateway.Identity.Application.Tests AccessGateway.Identity.Persistence.Tests; do dotnet build tests/$t -c Release --nologo -v q -warnaserror || exit 1; done &&
   dotnet ef migrations has-pending-model-changes --project src/AccessGateway.Identity.Persistence --no-build --configuration Release' > "$OUT/build.log" 2>&1 \

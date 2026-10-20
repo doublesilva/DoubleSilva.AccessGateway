@@ -1,3 +1,4 @@
+using AccessGateway.Identity.Application.Provisioning;
 using AccessGateway.Identity.Persistence;
 using AccessGateway.Identity.Protection;
 using Npgsql;
@@ -26,6 +27,7 @@ public sealed class Lab : IAsyncDisposable
         Store = new IdentityStore(ds);
         Protector = new CpfProtector(Keyring("k2026a"));
         Service = new IdentityService(Store, Protector);
+        Reader = new StoreProvisioningIdentityReader(new ProvisioningIdentityStore(ds));
     }
 
     public NpgsqlDataSource DataSource { get; }
@@ -37,6 +39,9 @@ public sealed class Lab : IAsyncDisposable
     public CpfProtector Protector { get; }
 
     public IdentityService Service { get; }
+
+    /// <summary>Leitor do provisionamento (visão sem CPF), sobre o banco do teste.</summary>
+    public StoreProvisioningIdentityReader Reader { get; }
 
     public static CpfKeyring Keyring(string active, params string[] ids)
     {
@@ -124,4 +129,10 @@ internal static class Data
         var n = Interlocked.Increment(ref _seq);
         return new CreateIdentityCommand("Pessoa Ficticia " + Letters(n).ToUpperInvariant(), username ?? $"pessoa{n}", email ?? $"pessoa{n}@example.test", cpf ?? Cpf(2000 + n), phone);
     }
+}
+
+internal static class ViewExtensions
+{
+    /// <summary>O mesmo perfil como o provisionamento o enxerga (sem datas): só para os testes.</summary>
+    public static Persistence.ProvisioningIdentity ToProvisioning(this IdentityView v) => new(v.PersonId, v.Username, v.FullName, v.Email, v.Phone, v.Status, v.Version);
 }

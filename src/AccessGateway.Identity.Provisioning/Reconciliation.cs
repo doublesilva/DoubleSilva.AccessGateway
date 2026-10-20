@@ -29,7 +29,7 @@ public enum DirectoryAccountState
 public sealed record DirectoryObservation(DirectoryAccountState Account, AccessState? Access = null, long? AppliedIdentityVersion = null, bool? ProfileMatches = null);
 
 /// <summary>Consulta ao diretório: a identidade ATUAL (para comparar o perfil e reconhecer conflito de username) e o tipo de operação investigada.</summary>
-public sealed record DirectoryLookup(Guid PersonId, ProvisioningKind Kind, IdentityView Identity)
+public sealed record DirectoryLookup(Guid PersonId, ProvisioningKind Kind, ProvisioningIdentity Identity)
 {
     public override string ToString() => $"DirectoryLookup({PersonId}, {Kind})";
 }
@@ -74,7 +74,7 @@ public sealed record ReconciliationOptions
 /// <summary>Critérios de evidência. Função pura: nenhuma entrada de fora além da operação, da identidade atual e da observação.</summary>
 internal static class ReconciliationEvidence
 {
-    public static (ReconciliationDecision Decision, string Code) Assess(ProvisioningOperation op, IdentityView identity, DirectoryObservation obs)
+    public static (ReconciliationDecision Decision, string Code) Assess(ProvisioningOperation op, ProvisioningIdentity identity, DirectoryObservation obs)
     {
         static (ReconciliationDecision, string) Inconclusive(string code) => (ReconciliationDecision.Inconclusive, code);
 
@@ -134,12 +134,12 @@ internal static class ReconciliationEvidence
 public sealed class ReconciliationProcessor
 {
     private readonly ProvisioningStore _store;
-    private readonly IIdentityService _identities;
+    private readonly IProvisioningIdentityReader _identities;
     private readonly IDirectoryReader _reader;
     private readonly ReconciliationOptions _options;
     private readonly IProvisioningLog _log;
 
-    public ReconciliationProcessor(ProvisioningStore store, IIdentityService identities, IDirectoryReader reader, ReconciliationOptions? options = null, IProvisioningLog? log = null)
+    public ReconciliationProcessor(ProvisioningStore store, IProvisioningIdentityReader identities, IDirectoryReader reader, ReconciliationOptions? options = null, IProvisioningLog? log = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _identities = identities ?? throw new ArgumentNullException(nameof(identities));
@@ -175,17 +175,18 @@ public sealed class ReconciliationProcessor
         if (op.State != ProvisioningState.ReconciliationRequired) return Make(ReconciliationDecision.Inconclusive, ReconciliationResult.AlreadyDecided, "NotInReconciliation");
 
         // identidade ATUAL pelo PersonId (leitura, sem CPF)
-        IdentityView identity;
+        ProvisioningIdentity? current;
         try
         {
-            var read = await _identities.GetAsync(op.PersonId, cancellationToken);
-            if (!read.Succeeded) return Make(ReconciliationDecision.Inconclusive, ReconciliationResult.StillRequired, "IdentityReadFailed");
-            identity = read.Value;
+            current = await _identities.GetAsync(op.PersonId, cancellationToken);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return Make(ReconciliationDecision.Inconclusive, ReconciliationResult.StillRequired, "IdentityReadFailed");
         }
+
+        if (current is null) return Make(ReconciliationDecision.Inconclusive, ReconciliationResult.StillRequired, "IdentityNotFound"); // sem a identidade não há como avaliar o efeito
+        var identity = current;
 
         // leitura do diretório: qualquer falha, exceção ou estouro de tempo é INCONCLUSIVO (nunca NotApplied); a mensagem da exceção é descartada
         DirectoryObservation obs;

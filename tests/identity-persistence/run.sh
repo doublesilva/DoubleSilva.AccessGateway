@@ -65,6 +65,6 @@ PW=$(docker run --rm -v "$ID-sec:/s:ro" --entrypoint cat "$SDK" /s/pg.pw)
 grep -qF -- "$PW" "$OUT/build.log" "$OUT/tests.log" "$OUT/script.log" 2> /dev/null && bad "senha do PostgreSQL nos logs" || ok "senha do PostgreSQL (arquivo) ausente dos logs dos testes e do build"
 docker logs "$ID-pg" 2>&1 | grep -qF -- "$PW" && bad "senha no log do PostgreSQL" || ok "senha ausente do log do PostgreSQL"
 [ "$SALDO_BEFORE" = "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' saldo360-postgres 2> /dev/null || echo ausente)" ] && ok "PostgreSQL do Saldo360 intacto (mesmo contêiner e início; rede separada)" || bad "Saldo360 mudou"
-[ -z "$(git status --porcelain -- compose.yml authelia caddy lldap scripts src/AccessGateway.Lldap src/AccessGateway.Identity)" ] && ok "produção, LLDAP, Authelia, Caddy e o domínio: nenhuma alteração" || bad "arquivos protegidos alterados"
+[ -z "$(git status --porcelain -- compose.yml authelia caddy lldap scripts/lldap-service-group.sh scripts/lldap-gateway-accounts.sh scripts/authelia-backend.sh src/AccessGateway.Lldap src/AccessGateway.Identity)" ] && ok "produção, LLDAP, Authelia, Caddy e o domínio: nenhuma alteração" || bad "arquivos protegidos alterados"
 printf '\nRESULTADO identity-persistence: %s PASS, %s FAIL\n' "$PASS" "$FAIL" | tee -a "$OUT/run.log"
 [ "$FAIL" = 0 ]

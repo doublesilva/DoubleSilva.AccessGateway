@@ -73,31 +73,6 @@ internal sealed class Roles : IAsyncDisposable
     }
 }
 
-/// <summary>Leitor de identidades do worker: SOMENTE a visão sem CPF (identity.identities_for_directory). Só <c>GetAsync</c> existe; o resto do serviço não é do worker.</summary>
-internal sealed class ViewIdentityReader(NpgsqlDataSource ds) : IIdentityService
-{
-    public async Task<IdentityResult<IdentityView>> GetAsync(Guid personId, CancellationToken cancellationToken = default)
-    {
-        await using var cmd = ds.CreateCommand("SELECT id, username, full_name, email, phone, status, version FROM identity.identities_for_directory WHERE id = @id");
-        cmd.Parameters.AddWithValue("id", personId);
-        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await r.ReadAsync(cancellationToken)) return IdentityResult<IdentityView>.Failed(ApplicationError.NotFound);
-        var view = new IdentityView(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4),
-            Enum.Parse<IdentityStatus>(r.GetString(5)), default, default, r.GetInt64(6));
-        return IdentityResult<IdentityView>.Ok(view);
-    }
-
-    public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-
-    public Task<IdentityResult<IdentityView>> GetByUsernameAsync(string? username, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-
-    public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-
-    public Task<IdentityResult<IdentityView>> ActivateAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-
-    public Task<IdentityResult<IdentityView>> DisableAsync(Guid personId, long expectedVersion, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-}
-
 [Collection("roles")]
 public class RolePrivilegeTests
 {
@@ -136,7 +111,7 @@ public class RolePrivilegeTests
         for (var i = 0; i < 3; i++) people.Add((await api.CreateAsync(Data.Command())).Value);
         var executor = new FakeExecutor();
         var queue = new ProvisioningStore(roles.Worker);
-        var processor = new ProvisioningProcessor(queue, new ViewIdentityReader(roles.Worker), executor);
+        var processor = new ProvisioningProcessor(queue, new StoreProvisioningIdentityReader(new ProvisioningIdentityStore(roles.Worker)), executor);
 
         // fluxo normal, falha confirmada + reenfileiramento e resultado desconhecido + reconciliação, tudo com o papel do worker
         executor.Script(ProvisioningIds.Intent(ProvisioningKind.CreateUser, people[1].PersonId, 1).OperationId, ProvisioningExecutionResult.ConfirmedFailure("Rejected"));
@@ -147,7 +122,7 @@ public class RolePrivilegeTests
         var failed = (await queue.GetAsync(ProvisioningIds.Intent(ProvisioningKind.CreateUser, people[1].PersonId, 1).OperationId))!;
         Assert.True((await queue.RequeueAsync(failed.OperationId, failed.Version, TimeSpan.Zero)).Succeeded);
         var directory = new InMemoryDirectory();
-        var reconciler = new ReconciliationProcessor(queue, new ViewIdentityReader(roles.Worker), new FakeDirectoryReader(directory));
+        var reconciler = new ReconciliationProcessor(queue, new StoreProvisioningIdentityReader(new ProvisioningIdentityStore(roles.Worker)), new FakeDirectoryReader(directory));
         var unknownId = ProvisioningIds.Intent(ProvisioningKind.CreateUser, people[2].PersonId, 1).OperationId;
         var report = await reconciler.ReconcileAsync(unknownId);
         Assert.Equal(ReconciliationResult.AwaitingRequeueDecision, report.Result); // diretório vazio: ausência comprovada ⇒ NotApplied aguarda decisão
@@ -210,6 +185,78 @@ public class RolePrivilegeTests
         Assert.DoesNotMatch(new Regex(@"PASSWORD\s+'[^']+'", RegexOptions.IgnoreCase), string.Join('\n', script.Split('\n').Where(l => !l.TrimStart().StartsWith("--", StringComparison.Ordinal))));
     }
 
+
+    [PgFact]
+    public async Task Worker_processa_CreateUser_UpdateUser_e_SetAccessState_pela_visao_com_versao_e_acesso_corretos()
+    {
+        await using var lab = await Lab.CreateAsync();
+        await using var roles = await Roles.CreateAsync(lab);
+        var api = new IdentityService(new IdentityStore(roles.Api), lab.Protector);
+        var v1 = (await api.CreateAsync(Data.Command())).Value;
+        var v2 = (await api.ActivateAsync(v1.PersonId, v1.Version)).Value;
+        var v3 = (await api.UpdateProfileAsync(new UpdateProfileCommand(v1.PersonId, v2.Version, FullName: "Nome Segundo"))).Value;
+        var executor = new FakeExecutor();
+        var processor = new ProvisioningProcessor(new ProvisioningStore(roles.Worker), new StoreProvisioningIdentityReader(new ProvisioningIdentityStore(roles.Worker)), executor);
+
+        var outcomes = await processor.ProcessAvailableAsync(10);
+
+        Assert.All(outcomes, o => Assert.Equal(ProcessingResult.Succeeded, o.Result));
+        Assert.Equal([ProvisioningKind.CreateUser, ProvisioningKind.SetAccessState, ProvisioningKind.UpdateUser], outcomes.Select(o => o.Kind)); // ordem da identidade
+        Assert.Equal(
+            [(ProvisioningKind.CreateUser, 1L, false, AccessState.Blocked), (ProvisioningKind.SetAccessState, 2L, false, AccessState.Allowed), (ProvisioningKind.UpdateUser, 3L, true, null)],
+            executor.Calls.Select(c => (c.Kind, c.OperationIdentityVersion, c.IsLatest, c.DesiredAccess))); // identity_version, estado atual × versão da operação, criação bloqueada
+        Assert.All(executor.Calls, c => Assert.Equal(v3.Version, c.Identity.Version));
+        Assert.Equal("Nome Segundo", executor.Calls.First().Identity.FullName); // dados ATUAIS lidos pela visão
+    }
+
+    [PgFact]
+    public async Task Endurecimento_nenhum_papel_cria_objetos_altera_o_esquema_desliga_gatilhos_ou_herda_privilegios()
+    {
+        await using var lab = await Lab.CreateAsync();
+        await using var roles = await Roles.CreateAsync(lab);
+        var all = new[] { roles.Api, roles.Worker, roles.Monitor };
+
+        // propriedade: nenhum objeto do esquema pertence a um papel operacional
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'identity' AND pg_get_userbyid(c.relowner) ~ '^agw_'"));
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'identity' AND pg_get_userbyid(p.proowner) ~ '^agw_'"));
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM pg_namespace WHERE nspname = 'identity' AND pg_get_userbyid(nspowner) ~ '^agw_'"));
+        // privilégios efetivos de esquema/banco e papéis predefinidos
+        foreach (var role in new[] { "agw_api", "agw_worker", "agw_monitor" })
+        {
+            Assert.False(await lab.ScalarAsync<bool>($"SELECT has_schema_privilege('{role}', 'identity', 'CREATE')"));
+            Assert.False(await lab.ScalarAsync<bool>($"SELECT has_schema_privilege('{role}', 'public', 'CREATE')"));
+            Assert.False(await lab.ScalarAsync<bool>($"SELECT has_database_privilege('{role}', current_database(), 'CREATE')"));
+            Assert.False(await lab.ScalarAsync<bool>($"SELECT has_database_privilege('{role}', current_database(), 'TEMP')"));
+            Assert.True(await lab.ScalarAsync<bool>($"SELECT has_database_privilege('{role}', current_database(), 'CONNECT')"));
+            foreach (var predefined in new[] { "pg_read_all_data", "pg_write_all_data", "pg_monitor", "pg_execute_server_program", "pg_read_server_files", "pg_write_server_files" })
+                Assert.False(await lab.ScalarAsync<bool>($"SELECT pg_has_role('{role}', '{predefined}', 'USAGE')"));
+        }
+
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid IN (m.member, m.roleid) WHERE r.rolname IN ('agw_api','agw_worker','agw_monitor')")); // sem herança de outros papéis
+        // PUBLIC não tem nada no esquema: tabelas, visão, funções, sequências, privilégios padrão do dono
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM information_schema.table_privileges WHERE table_schema = 'identity' AND grantee = 'PUBLIC'"));
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM information_schema.routine_privileges WHERE routine_schema = 'identity' AND grantee = 'PUBLIC'"));
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'identity' AND c.relkind = 'S' AND c.relacl::text LIKE '%=%' AND c.relacl::text ~ '(^|,)=[rwU]'"));
+        // nenhum papel tem DDL, gatilho, função privilegiada ou escalada
+        foreach (var ds in all)
+        {
+            foreach (var sql in new[]
+                     {
+                         "CREATE TABLE identity.intruso (id int)", "CREATE TEMP TABLE t (id int)", "CREATE SCHEMA intruso", "CREATE FUNCTION identity.f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+                         "ALTER TABLE identity.provisioning_operations ADD COLUMN x int", "ALTER TABLE identity.provisioning_operations DISABLE TRIGGER ALL",
+                         "ALTER TABLE identity.identities DISABLE TRIGGER trg_identities_no_delete", "DROP VIEW identity.identities_for_directory", "DROP TABLE identity.provisioning_operations",
+                         "SET session_replication_role = replica", "SET ROLE postgres", "ALTER ROLE agw_worker SUPERUSER", "CREATE EXTENSION IF NOT EXISTS pgcrypto",
+                         "SELECT pg_read_file('/etc/passwd')", "COPY (SELECT 1) TO PROGRAM 'id'", "CREATE POLICY p ON identity.identities USING (true)",
+                         "SELECT identity.prov_ops_before_update()", "SELECT identity.forbid_physical_delete()",
+                     })
+                Assert.Contains(await OpsSql.ErrorOfAsync(ds, sql), new[] { Denied, PostgresErrorCodes.InsufficientPrivilege });
+        }
+
+        // os gatilhos continuam valendo para a API (a revogação em PUBLIC não os desliga): troca de username é recusada pelo banco
+        var service = new IdentityService(new IdentityStore(roles.Api), lab.Protector);
+        var v = (await service.CreateAsync(Data.Command())).Value;
+        Assert.Equal(PostgresErrorCodes.CheckViolation, await OpsSql.ErrorOfAsync(roles.Api, $"UPDATE identity.identities SET username = 'outro' WHERE id = '{v.PersonId}'"));
+    }
     private static async Task<long> ScalarAsync(NpgsqlDataSource ds, string sql)
     {
         await using var cmd = ds.CreateCommand(sql);
