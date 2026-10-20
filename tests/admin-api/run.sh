@@ -11,7 +11,7 @@ HOST_REPO=$(pwd -W 2>/dev/null || pwd)
 SDK=mcr.microsoft.com/dotnet/sdk:10.0
 PG=postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24   # postgres:17-alpine
 ID="agwapi-$$"
-OUT=.tmp/t09.7.5; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
+OUT=.tmp/t09.8.1; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
 PASS=0; FAIL=0
 ok() { printf '[PASS] %s\n' "$1" | tee -a "$OUT/run.log"; PASS=$((PASS + 1)); }
 bad() { printf '[FAIL] %s\n' "$1" | tee -a "$OUT/run.log"; FAIL=$((FAIL + 1)); }
@@ -30,27 +30,28 @@ SALDO_BEFORE=$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' saldo360-postgre
 for v in work sec cfg data; do docker volume create "$ID-$v" > /dev/null; done
 printf 'FROM docker:cli\nRUN apk add --no-cache bash coreutils > /dev/null\n' | docker build -q -t "$ID-runner" - > /dev/null
 docker network create --internal "$ID" > /dev/null
-ADMIN_USER_PW="Lab!$(rnd)"; OWNER_PW="Lab!$(rnd)"
-docker run --rm -v "$ID-sec:/s" -e A="$(rnd)" -e B="$(rnd)" -e C="$(rnd)" -e D="$(rnd)" -e E="$(rnd)" --entrypoint sh "$SDK" -c '
-  printf %s "$A" > /s/pg.pw; printf %s "$B" > /s/SESSION_SECRET; printf %s "$C" > /s/STORAGE_KEY; printf %s "$D" > /s/RESET_JWT; printf %s "$E" > /s/HMAC
+ADMIN_USER_PW="Lab!$(rnd)"; OWNER_PW="Lab!$(rnd)"; BFF_SECRET="$(rnd)"
+docker run --rm -v "$ID-sec:/s" -e A="$(rnd)" -e B="$(rnd)" -e C="$(rnd)" -e D="$(rnd)" -e E="$(rnd)" -e F="$BFF_SECRET" --entrypoint sh "$SDK" -c '
+  printf %s "$A" > /s/pg.pw; printf %s "$B" > /s/SESSION_SECRET; printf %s "$C" > /s/STORAGE_KEY; printf %s "$D" > /s/RESET_JWT; printf %s "$E" > /s/HMAC; printf %s "$F" > /s/bff.secret
   chmod 444 /s/*; chmod 777 /s' > /dev/null
 docker run --rm -v "$ID-data:/d" --entrypoint sh "$SDK" -c 'chmod 777 /d'
 
 echo "== 1. build"
 docker run --rm -v "$HOST_REPO:/repo:ro" -v "$ID-work:/w" "$SDK" sh -c '
-  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Identity.Provisioning src/AccessGateway.Lldap src/AccessGateway.Admin.Api tests/AccessGateway.Admin.Api.Tests tests/AccessGateway.Identity.Persistence.Tests tests/AccessGateway.Identity.Application.Tests scripts/sql | tar xf - -C /w &&
+  cd /repo && tar cf - --exclude=bin --exclude=obj .config src/AccessGateway.Identity src/AccessGateway.Identity.Persistence src/AccessGateway.Identity.Protection src/AccessGateway.Identity.Application src/AccessGateway.Identity.Provisioning src/AccessGateway.Lldap src/AccessGateway.Admin.Api src/AccessGateway.Web.Bff tests/AccessGateway.Admin.Api.Tests tests/AccessGateway.Identity.Persistence.Tests tests/AccessGateway.Identity.Application.Tests scripts/sql | tar xf - -C /w &&
   cd /w && for t in AccessGateway.Admin.Api.Tests AccessGateway.Identity.Persistence.Tests AccessGateway.Identity.Application.Tests; do dotnet build tests/$t -c Release --nologo -v q -warnaserror || exit 1; done' > "$OUT/build.log" 2>&1 \
   && ok "build com -warnaserror (API, testes da API e afetados)" || { bad "build"; tail -15 "$OUT/build.log"; exit 1; }
 
 echo "== 2. laboratório"
 docker run -d --name "$ID-pg" --network "$ID" --tmpfs /var/lib/postgresql/data -v "$ID-sec:/s:ro" -e POSTGRES_PASSWORD_FILE=/s/pg.pw "$PG" -c fsync=off > /dev/null
 # chave de assinatura do laboratório (a MESMA publicada no JWKS, para os testes forjarem um defeito por vez) e resumos das senhas: só no volume do laboratório
-docker run --rm --network none -v "$ID-sec:/secrets" -v "$ID-data:/data" -e P1="$ADMIN_USER_PW" -e P2="$OWNER_PW" --user 0 --entrypoint sh "$AUTHELIA_IMAGE" -c '
+docker run --rm --network none -v "$ID-sec:/secrets" -v "$ID-data:/data" -e P1="$ADMIN_USER_PW" -e P2="$OWNER_PW" -e P3="$BFF_SECRET" --user 0 --entrypoint sh "$AUTHELIA_IMAGE" -c '
   authelia crypto pair rsa generate --bits 2048 --directory /secrets --file.private-key jwks.key --file.public-key jwks.pub > /dev/null &&
   d1=$(authelia crypto hash generate argon2 --password "$P1" | sed -n "s/^Digest: //p") &&
   d2=$(authelia crypto hash generate argon2 --password "$P2" | sed -n "s/^Digest: //p") &&
+  authelia crypto hash generate pbkdf2 --variant sha512 --password "$P3" | sed -n "s/^Digest: //p" | tr -d "\n" > /secrets/bff.digest &&
   printf "users:\n  gateway-admin:\n    disabled: false\n    displayname: \"Gateway Admin\"\n    password: \"%s\"\n    email: gateway-admin@example.test\n    groups:\n      - gateway-admin\n  family-owner:\n    disabled: false\n    displayname: \"Family Owner\"\n    password: \"%s\"\n    email: owner@example.test\n    groups:\n      - home-admin\n      - home-user\n" "$d1" "$d2" > /data/users_database.yml &&
-  chmod 444 /secrets/jwks.key /secrets/jwks.pub /data/users_database.yml' > /dev/null
+  chmod 444 /secrets/jwks.key /secrets/jwks.pub /secrets/bff.digest /data/users_database.yml' > /dev/null
 cat > "$OUT/authelia.yml" << 'YML'
 server:
   address: 'tcp://0.0.0.0:9091/'
@@ -125,6 +126,26 @@ identity_providers:
         requested_audience_mode: 'implicit'
         access_token_signed_response_alg: 'RS256'
         id_token_signed_response_alg: 'RS256'
+      - client_id: 'gateway-admin-bff'
+        client_name: 'Gateway Admin BFF (lab)'
+        public: false
+        client_secret: {{ secret "/secrets/bff.digest" | msquote }}
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'https://admin.example.test/bff/callback'
+        scopes: ['openid', 'profile', 'email', 'groups']
+        grant_types: ['authorization_code']
+        response_types: ['code']
+        response_modes: ['query']
+        token_endpoint_auth_method: 'client_secret_post'
+        claims_policy: 'groups-in-access-token'
+        audience: ['accessgateway-admin-api']
+        requested_audience_mode: 'implicit'
+        access_token_signed_response_alg: 'RS256'
+        id_token_signed_response_alg: 'RS256'
 YML
 docker run --rm -i -v "$ID-cfg:/cfg" --entrypoint sh "$SDK" -c 'cat > /cfg/configuration.yml && chmod 444 /cfg/configuration.yml' < "$OUT/authelia.yml"
 docker run -d --name "$ID-authelia" --network "$ID" --network-alias authelia -v "$ID-cfg:/config" -v "$ID-sec:/secrets:ro" -v "$ID-data:/data" \
@@ -192,7 +213,7 @@ run_tests() {
   local T=$1 FILTER=${2:-}
   local args=(--logger:"console;verbosity=normal"); [ -z "$FILTER" ] || args+=(--TestCaseFilter:"$FILTER")
   docker run --rm --network "$ID" -v "$ID-work:/w" -v "$ID-sec:/secrets:ro" -v "$ID-certs:/certs:ro" \
-    -e LAB_LDAPS_HOST=lldap -e LAB_LDAPS_PORT=6360 -e LAB_LDAPS_BASEDN="$LDAP_BASE" -e LAB_LDAPS_PW_FILE=/secrets/gw-pw.pw -e LAB_LDAPS_ADMIN_PW="$LLDAP_ADMIN_PW" -e LDAPTLS_CACERT=/certs/ca.pem \
+    -e LAB_BFF_SECRET_FILE=/secrets/bff.secret -e LAB_LDAPS_HOST=lldap -e LAB_LDAPS_PORT=6360 -e LAB_LDAPS_BASEDN="$LDAP_BASE" -e LAB_LDAPS_PW_FILE=/secrets/gw-pw.pw -e LAB_LDAPS_ADMIN_PW="$LLDAP_ADMIN_PW" -e LDAPTLS_CACERT=/certs/ca.pem \
     -e AUTHELIA_URL=http://authelia:9091 -e LAB_JWKS_KEY_FILE=/secrets/jwks.key -e LAB_GATEWAY_ADMIN_PW="$ADMIN_USER_PW" -e LAB_FAMILY_OWNER_PW="$OWNER_PW" \
     -e IDENTITY_PG_HOST="$ID-pg" -e IDENTITY_PG_PASSWORD_FILE=/secrets/pg.pw \
     "$TESTIMG" dotnet vstest "/w/tests/$T/bin/Release/net10.0/$T.dll" "${args[@]}" > "$OUT/tests-$T.log" 2>&1 || true
@@ -201,7 +222,7 @@ run_tests() {
   if grep -qE "^\s+Skipped " "$OUT/tests-$T.log"; then bad "$T tem testes ignorados (o laboratório não foi usado)"; else ok "$T sem testes ignorados"; fi
   if grep -qE "Passed: +[1-9]" "$OUT/tests-$T.log"; then ok "$T executou testes"; else bad "$T não executou testes"; fi
 }
-run_tests AccessGateway.Admin.Api.Tests
+run_tests AccessGateway.Admin.Api.Tests "${API_FILTER:-}"
 grep -qE "Passed: +(1[0-9]|[2-9][0-9])" "$OUT/tests-AccessGateway.Admin.Api.Tests.log" && ok "pelo menos 10 testes da API executados" || bad "poucos testes da API executados"
 [ -n "${ONLY_API:-}" ] || run_tests AccessGateway.Identity.Persistence.Tests
 [ -n "${ONLY_API:-}" ] || run_tests AccessGateway.Identity.Application.Tests
@@ -217,7 +238,7 @@ while IFS= read -r s; do
   N=$((N + 1))
   for f in "$OUT"/authelia.log "$OUT"/pg.log "$OUT"/lldap*.log "$OUT"/p?.log "$OUT"/tests-*.log "$OUT"/build.log; do grep -qF -- "$s" "$f" && { LEAK=$((LEAK + 1)); echo "vazamento em $f"; }; done
   for c in authelia pg lldap; do docker inspect "$ID-$c" | grep -qF -- "$s" && { LEAK=$((LEAK + 1)); echo "vazamento no inspect de $c"; }; done
-done < <( { printf '%s\n%s\n%s\n%s\n%s\n' "$ADMIN_USER_PW" "$OWNER_PW" "$LLDAP_ADMIN_PW" "$LLDAP_JWT" "$LLDAP_SEED"; docker run --rm -v "$ID-sec:/s:ro" --entrypoint sh "$SDK" -c 'cat /s/gw-pw.pw; echo'; docker run --rm -v "$ID-sec:/s:ro" --entrypoint sh "$SDK" -c 'cat /s/pg.pw; echo; cat /s/SESSION_SECRET; echo; cat /s/STORAGE_KEY; echo; cat /s/HMAC; echo'; } )
+done < <( { printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$ADMIN_USER_PW" "$OWNER_PW" "$LLDAP_ADMIN_PW" "$LLDAP_JWT" "$LLDAP_SEED" "$BFF_SECRET"; docker run --rm -v "$ID-sec:/s:ro" --entrypoint sh "$SDK" -c 'cat /s/gw-pw.pw; echo'; docker run --rm -v "$ID-sec:/s:ro" --entrypoint sh "$SDK" -c 'cat /s/pg.pw; echo; cat /s/SESSION_SECRET; echo; cat /s/STORAGE_KEY; echo; cat /s/HMAC; echo'; } )
 [ "$LEAK" = 0 ] && [ "$N" -gt 0 ] && ok "$N segredos de laboratório: nenhum nos logs (Authelia, PostgreSQL, testes, build) nem no docker inspect" || bad "segredos vazaram ($LEAK) ou não havia segredos ($N)"
 grep -qE "Lab-Initial-Pw|Senha-Sigilosa|Senha-Concorrente|Senha-Corrida|agwp_[A-Za-z0-9_-]{43}" "$OUT"/tests-*.log "$OUT"/authelia.log "$OUT"/pg.log "$OUT"/lldap*.log && bad "senha ou credencial de teste na saída" || ok "nenhuma senha ou credencial de senha (agwp_) nos logs de testes, Authelia, PostgreSQL e LLDAP"
 grep -q "52998224725" "$OUT"/tests-*.log "$OUT"/authelia.log "$OUT"/pg.log && bad "CPF de teste na saída" || ok "nenhum CPF na saída dos testes, do Authelia nem do PostgreSQL"

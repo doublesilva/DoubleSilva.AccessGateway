@@ -28,6 +28,22 @@ describe('proteção de credenciais no código-fonte', () => {
     }
   });
 
+  it('o navegador não conhece tokens OIDC nem cabeçalho Authorization (a sessão é um cookie HttpOnly do BFF)', () => {
+    for (const f of files) {
+      const text = readFileSync(f, 'utf8');
+      expect(text, f).not.toMatch(/access_token|id_token|refresh_token|Authorization|Bearer|client_secret/i);
+    }
+  });
+
+  it('a área administrativa só fala com o BFF de mesma origem (/bff e /api/admin/users) e os comandos levam CSRF', () => {
+    const api = read('src/api/admin.ts');
+    const paths = [...api.matchAll(/['`](\/(?:bff|api)\/[^'`?$]*)/g)].map((m) => m[1]!.replace(/\/$/, ''));
+    for (const p of paths) expect(p, p).toMatch(/^\/(bff\/(user|logout)|api\/admin\/users)/);
+    expect(api).toContain("credentials: 'same-origin'");
+    expect(api).toContain("'X-CSRF-Token'");
+    expect(api).toContain("'Idempotency-Key'");
+  });
+
   it('só chama as duas rotas públicas de mesma origem e envia sempre pelo corpo', () => {
     const api = read('src/api/invitations.ts');
     expect([...api.matchAll(/'(\/api\/[^']+)'/g)].map((m) => m[1]).sort()).toEqual(['/api/invitations/accept', '/api/invitations/set-password']);
@@ -65,5 +81,26 @@ describe('responsividade', () => {
     expect(css).toContain('prefers-reduced-motion');
     expect(css).toMatch(/\.agw-card\s*\{[^}]*max-width:\s*28rem/);
     expect(css).not.toMatch(/https?:\/\/|@import|url\(/); // sem fontes/imagens externas
+  });
+});
+
+describe('layout administrativo responsivo', () => {
+  const css = read('src/styles.css');
+
+  it('celular primeiro: navegação compacta e tabela em cartões; menu lateral e tabela só a partir de 640px', () => {
+    expect(css).toMatch(/\.agw-nav\s*\{[^}]*display:\s*none/); // recolhida no celular
+    expect(css).toMatch(/\.agw-table td::before\s*\{[^}]*attr\(data-label\)/);
+    const desktop = css.slice(css.indexOf('@media (min-width: 640px)'));
+    expect(desktop).toMatch(/\.agw-admin\s*\{[^}]*grid-template-columns:\s*14rem/);
+    expect(desktop).toMatch(/\.agw-menu-btn\s*\{[^}]*display:\s*none/);
+    expect(desktop).toMatch(/\.agw-table tr\s*\{[^}]*display:\s*table-row/);
+  });
+
+  it('o cabeçalho tem identidade e sair, e o menu é anunciado como navegação', () => {
+    const shell = read('src/admin/AdminShell.tsx');
+    expect(shell).toContain('aria-label="Principal"');
+    expect(shell).toContain('aria-expanded');
+    expect(shell).toContain('>Sair<');
+    expect(read('src/components/admin.tsx')).toContain('role="dialog"');
   });
 });

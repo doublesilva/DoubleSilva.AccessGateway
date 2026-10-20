@@ -1,0 +1,539 @@
+﻿using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AccessGateway.Web.Bff;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace AccessGateway.Admin.Api.Tests;
+
+internal sealed class BffFactory : WebApplicationFactory<BffMarker>
+{
+    private readonly Dictionary<string, string?> _config;
+
+    private readonly Action<IServiceCollection> _services;
+
+    public BffFactory(Dictionary<string, string?> config, Action<IServiceCollection> services)
+    {
+        _config = config;
+        _services = services;
+    }
+
+    public CaptureLoggerProvider Logs { get; } = new();
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseContentRoot(AppContext.BaseDirectory);
+        builder.UseEnvironment("Production");
+        builder.ConfigureAppConfiguration(c => c.AddInMemoryCollection(_config));
+        builder.ConfigureLogging(l => l.AddProvider(Logs));
+        builder.ConfigureTestServices(s =>
+        {
+            s.Configure<OpenIdConnectOptions>(BffApp.OidcScheme, o => o.BackchannelHttpHandler = new AutheliaForwardingHandler()); // metadados, JWKS e troca do code no Authelia do laboratório
+            _services(s);
+        });
+    }
+}
+
+/// <summary>Jarro de cookies mínimo: o navegador de mentira guarda exatamente o que o servidor mandou.</summary>
+internal sealed class Jar
+{
+    public Dictionary<string, string> Cookies { get; } = new();
+
+    public List<string> Raw { get; } = [];
+
+    public void Absorb(HttpResponseMessage r)
+    {
+        if (!r.Headers.TryGetValues("Set-Cookie", out var values)) return;
+        foreach (var raw in values)
+        {
+            Raw.Add(raw);
+            var first = raw.Split(';')[0];
+            var i = first.IndexOf('=');
+            var (name, value) = (first[..i], first[(i + 1)..]);
+            var expired = Regex.IsMatch(raw, @"expires=[^;]*1970", RegexOptions.IgnoreCase) || raw.Contains("max-age=0", StringComparison.OrdinalIgnoreCase);
+            if (value.Length == 0 || expired) Cookies.Remove(name);
+            else Cookies[name] = value;
+        }
+    }
+
+    public string Header => string.Join("; ", Cookies.Select(c => $"{c.Key}={c.Value}"));
+
+    public string? Session => Cookies.TryGetValue("__Host-agw.session", out var v) ? v : null;
+}
+
+/// <summary>T09.8.1 — BFF do portal administrativo: OIDC (Authorization Code + PKCE) contra o Authelia descartável, sessão por cookie, CSRF e encaminhamento à Admin API real.</summary>
+[Collection("api-lab")]
+public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
+{
+    private const string Host = "https://admin.example.test";
+
+    private static int _seq = 7000;
+
+    private static string? _webRoot;
+
+    private static string WebRoot()
+    {
+        if (_webRoot is not null) return _webRoot;
+        var dir = Directory.CreateTempSubdirectory("bffweb").FullName;
+        File.WriteAllText(System.IO.Path.Combine(dir, "index.html"), "<!doctype html><html><head><title>Portal</title></head><body><div id=\"root\"></div></body></html>");
+        Directory.CreateDirectory(System.IO.Path.Combine(dir, "assets"));
+        File.WriteAllText(System.IO.Path.Combine(dir, "assets", "app.js"), "console.log(1)");
+        return _webRoot = dir;
+    }
+
+    private static Dictionary<string, string?> Config(string? webRoot = null) => new()
+    {
+        ["Bff:Authority"] = LabEnv.Issuer,
+        ["Bff:MetadataAddress"] = LabEnv.AutheliaUrl.TrimEnd('/') + "/.well-known/openid-configuration",
+        ["Bff:RequireHttpsMetadata"] = "false",
+        ["Bff:AllowInsecureMetadata"] = "true", // rede interna do laboratório
+        ["Bff:ClientId"] = "gateway-admin-bff",
+        ["Bff:ClientSecretFile"] = LabEnv.Secret("LAB_BFF_SECRET_FILE"),
+        ["Bff:AdminApiBaseUrl"] = "http://admin-api.test",
+        ["Bff:WebRoot"] = webRoot ?? WebRoot(),
+    };
+
+    private BffFactory NewBff(ApiFactory api, Dictionary<string, string?>? cfg = null, Func<HttpMessageHandler>? upstream = null)
+        => new(cfg ?? Config(), s => s.AddHttpClient(BffApp.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => upstream?.Invoke() ?? api.Server.CreateHandler()));
+
+    private static HttpClient Browser(BffFactory bff) => bff.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri(Host), AllowAutoRedirect = false, HandleCookies = false });
+
+    private static async Task<HttpResponseMessage> Send(HttpClient c, HttpMethod m, string path, Jar? jar = null, object? body = null, Action<HttpRequestMessage>? tweak = null)
+    {
+        var r = new HttpRequestMessage(m, path);
+        if (jar is { Cookies.Count: > 0 }) r.Headers.Add("Cookie", jar.Header);
+        if (body is not null) r.Content = new StringContent(body as string ?? JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        tweak?.Invoke(r);
+        var res = await c.SendAsync(r);
+        jar?.Absorb(res);
+        return res;
+    }
+
+    private static string Loc(HttpResponseMessage r) => r.Headers.Location!.IsAbsoluteUri ? r.Headers.Location.PathAndQuery : r.Headers.Location.OriginalString;
+
+    /// <summary>Passos do navegador: /bff/login → Authelia (primeiro fator + autorização) → /bff/callback. Devolve a resposta do callback.</summary>
+    private static async Task<HttpResponseMessage> Login(HttpClient bff, Jar jar, string user, string password, Func<string, string>? tamperCallback = null, string returnUrl = "/admin/usuarios")
+    {
+        var start = await Send(bff, HttpMethod.Get, $"/bff/login?returnUrl={Uri.EscapeDataString(returnUrl)}", jar);
+        Assert.Equal(HttpStatusCode.Redirect, start.StatusCode);
+        var authorize = start.Headers.Location!;
+        Assert.StartsWith(LabEnv.Issuer, authorize.ToString());
+        var q = authorize.Query;
+        // com PAR (pushed authorization request, usado quando o Authelia o anuncia) os parâmetros — inclusive PKCE, state e nonce — vão pelo canal do servidor e só o request_uri passa pelo navegador
+        if (q.Contains("request_uri=")) Assert.DoesNotContain("code_challenge", q);
+        else
+        {
+            Assert.Contains("response_type=code", q);
+            Assert.Contains("code_challenge_method=S256", q);
+            Assert.Contains("code_challenge=", q);
+            Assert.Contains("state=", q);
+            Assert.Contains("nonce=", q);
+        }
+
+        Assert.Contains("client_id=gateway-admin-bff", q);
+        Assert.DoesNotContain("client_secret", q);
+
+        using var auth = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }) { BaseAddress = new Uri(LabEnv.AutheliaUrl), Timeout = TimeSpan.FromSeconds(30) };
+        HttpRequestMessage Req(HttpMethod m, string path, string? cookie = null)
+        {
+            var r = new HttpRequestMessage(m, path);
+            r.Headers.Add("X-Forwarded-Proto", "https");
+            r.Headers.Add("X-Forwarded-Host", "auth.example.test");
+            r.Headers.Add("X-Forwarded-For", "192.0.2.10");
+            if (cookie is not null) r.Headers.Add("Cookie", cookie);
+            return r;
+        }
+
+        string autheliaCookie;
+        using (var first = Req(HttpMethod.Post, "/api/firstfactor"))
+        {
+            first.Content = new StringContent(JsonSerializer.Serialize(new { username = user, password, keepMeLoggedIn = false }), Encoding.UTF8, "application/json");
+            using var res = await auth.SendAsync(first);
+            Assert.True(res.IsSuccessStatusCode, "primeiro fator recusado");
+            autheliaCookie = string.Join("; ", res.Headers.GetValues("Set-Cookie").Select(c => c.Split(';')[0]));
+        }
+
+        using var az = Req(HttpMethod.Get, authorize.PathAndQuery, autheliaCookie);
+        using var ares = await auth.SendAsync(az);
+        var location = ares.Headers.Location?.ToString() ?? "";
+        Assert.StartsWith($"{Host}/bff/callback?", location);
+        var callback = new Uri(location).PathAndQuery;
+        return await Send(bff, HttpMethod.Get, tamperCallback?.Invoke(callback) ?? callback, jar);
+    }
+
+    private static async Task<(Jar Jar, string Csrf)> SignedIn(HttpClient bff, string user = "gateway-admin", string? pw = null)
+    {
+        var jar = new Jar();
+        var cb = await Login(bff, jar, user, pw ?? LabEnv.Secret("LAB_GATEWAY_ADMIN_PW"));
+        Assert.Equal(HttpStatusCode.Redirect, cb.StatusCode);
+        Assert.Equal("/admin/usuarios", Loc(cb));
+        Assert.NotNull(jar.Session);
+        var me = await Send(bff, HttpMethod.Get, "/bff/user", jar);
+        Assert.Equal(HttpStatusCode.OK, me.StatusCode);
+        return (jar, JsonDocument.Parse(await me.Content.ReadAsStringAsync()).RootElement.GetProperty("csrfToken").GetString()!);
+    }
+
+    private static Action<HttpRequestMessage> Csrf(string token) => r => r.Headers.Add("X-CSRF-Token", token);
+
+    private async Task<long> Count(string sql)
+    {
+        await using var c = new NpgsqlConnection(f.Lab.AdminConnection);
+        await c.OpenAsync();
+        await using var cmd = new NpgsqlCommand(sql, c);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+    }
+
+    // ---------- OIDC e sessão ----------
+
+    [LabFact]
+    public async Task Login_pelo_Authelia_cria_sessao_por_cookie_seguro_e_nenhum_token_chega_ao_navegador()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var jar = new Jar();
+        var cb = await Login(browser, jar, "gateway-admin", LabEnv.Secret("LAB_GATEWAY_ADMIN_PW"));
+        Assert.Equal((HttpStatusCode.Redirect, "/admin/usuarios"), (cb.StatusCode, Loc(cb)));
+        var session = jar.Raw.Single(c => c.StartsWith("__Host-agw.session=", StringComparison.Ordinal));
+        Assert.Contains("httponly", session, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("secure", session, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=lax", session, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("path=/", session, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("domain=", session, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, bff.Services.GetRequiredService<MemorySessionStore>().Count); // o ticket (com o access token) fica no SERVIDOR
+        Assert.StartsWith("CfDJ", jar.Session!); // o cookie é só um ponteiro protegido (Data Protection), pequeno, sem JWT
+        Assert.True(jar.Session!.Length < 400, $"cookie grande demais: {jar.Session!.Length}");
+        foreach (var raw in jar.Raw) Assert.DoesNotContain("eyJ", raw); // nenhum JWT em cookie algum
+        var me = await Send(browser, HttpMethod.Get, "/bff/user", jar);
+        var body = await me.Content.ReadAsStringAsync();
+        var j = JsonDocument.Parse(body).RootElement;
+        Assert.Equal(HttpStatusCode.OK, me.StatusCode);
+        Assert.True(j.GetProperty("authenticated").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(j.GetProperty("name").GetString()));
+        Assert.DoesNotContain("eyJ", body);
+        Assert.DoesNotContain("access_token", body);
+        Assert.Matches("^[A-Za-z0-9_-]{43}$", j.GetProperty("csrfToken").GetString()!);
+        Assert.Contains("no-store", me.Headers.CacheControl!.ToString());
+        Assert.Equal("nosniff", me.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Contains("default-src 'self'", me.Headers.GetValues("Content-Security-Policy").Single());
+    }
+
+    [LabFact]
+    public async Task Callback_invalido_nunca_cria_sessao_e_o_retorno_externo_e_ignorado()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var pw = LabEnv.Secret("LAB_GATEWAY_ADMIN_PW");
+        foreach (var (name, tamper) in new (string, Func<string, string>)[]
+                 {
+                     ("state adulterado", p => Regex.Replace(p, "state=[^&]+", "state=adulterado")),
+                     ("sem state", p => Regex.Replace(p, "&state=[^&]+", "")),
+                     ("code adulterado", p => Regex.Replace(p, "code=[^&]+", "code=invalido")),
+                     ("erro do provedor", _ => "/bff/callback?error=access_denied&state=x"),
+                 })
+        {
+            var jar = new Jar();
+            var cb = await Login(browser, jar, "gateway-admin", pw, tamper);
+            Assert.True(cb.StatusCode == HttpStatusCode.Redirect && Loc(cb) == "/admin/login-falhou", $"{name}: {(int)cb.StatusCode} {cb.Headers.Location}");
+            Assert.Null(jar.Session);
+            Assert.DoesNotContain("code=", cb.Headers.Location!.ToString());
+        }
+
+        // sem os cookies de correlação/nonce do início do fluxo (callback "solto"): recusado
+        var start = await Send(browser, HttpMethod.Get, "/bff/login");
+        Assert.Equal(HttpStatusCode.Redirect, start.StatusCode);
+        var loose = await Send(browser, HttpMethod.Get, "/bff/callback?code=abc&state=def");
+        Assert.Equal("/admin/login-falhou", Loc(loose));
+
+        // o mesmo callback (code já usado) não vale duas vezes
+        var jar2 = new Jar();
+        string? used = null;
+        var first = await Login(browser, jar2, "gateway-admin", pw, p => used = p);
+        Assert.NotNull(jar2.Session);
+        Assert.Equal(HttpStatusCode.Redirect, first.StatusCode);
+        var replay = await Send(browser, HttpMethod.Get, used!, new Jar());
+        Assert.Equal("/admin/login-falhou", Loc(replay));
+
+        // returnUrl externo vira a página padrão
+        var jar3 = new Jar();
+        var cb3 = await Login(browser, jar3, "gateway-admin", pw, returnUrl: "https://evil.example/roubar");
+        Assert.Equal("/admin/usuarios", Loc(cb3));
+        var jar4 = new Jar();
+        var cb4 = await Login(browser, jar4, "gateway-admin", pw, returnUrl: "//evil.example");
+        Assert.Equal("/admin/usuarios", Loc(cb4));
+        var jar5 = new Jar();
+        var cb5 = await Login(browser, jar5, "gateway-admin", pw, returnUrl: "/admin/usuarios/novo");
+        Assert.Equal("/admin/usuarios/novo", Loc(cb5));
+    }
+
+    [LabFact]
+    public async Task Usuario_autenticado_sem_gateway_admin_recebe_acesso_negado_e_nenhuma_sessao()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var jar = new Jar();
+        var cb = await Login(browser, jar, "family-owner", LabEnv.Secret("LAB_FAMILY_OWNER_PW"));
+        Assert.Equal((HttpStatusCode.Redirect, "/admin/acesso-negado"), (cb.StatusCode, Loc(cb)));
+        Assert.Null(jar.Session);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/bff/user", jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/admin/users", jar)).StatusCode);
+    }
+
+    [LabFact]
+    public async Task Acesso_anonimo_a_area_administrativa_e_negado_e_a_pagina_do_convite_continua_publica()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var user = await Send(browser, HttpMethod.Get, "/bff/user");
+        Assert.Equal(HttpStatusCode.Unauthorized, user.StatusCode);
+        Assert.False(JsonDocument.Parse(await user.Content.ReadAsStringAsync()).RootElement.GetProperty("authenticated").GetBoolean());
+        foreach (var (m, p) in new[] { (HttpMethod.Get, "/api/admin/users"), (HttpMethod.Get, $"/api/admin/users/{Guid.NewGuid()}"), (HttpMethod.Post, "/api/admin/users"), (HttpMethod.Put, $"/api/admin/users/{Guid.NewGuid()}"), (HttpMethod.Post, $"/api/admin/users/{Guid.NewGuid()}/activate") })
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, m, p, body: "{}")).StatusCode);
+        // a rota pública e os ativos estáticos não exigem sessão; a SPA (index.html) atende as rotas do React
+        foreach (var p in new[] { "/convite", "/admin/usuarios", "/admin/acesso-negado" })
+        {
+            var page = await Send(browser, HttpMethod.Get, p);
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+            Assert.Contains("id=\"root\"", await page.Content.ReadAsStringAsync());
+            Assert.Contains("no-store", page.Headers.CacheControl!.ToString());
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/assets/app.js")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Get, "/assets/inexistente.js")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Get, "/bff/qualquer")).StatusCode);
+    }
+
+    [LabFact]
+    public async Task Logout_encerra_a_sessao_no_servidor_e_o_cookie_antigo_deixa_de_valer()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var (jar, csrf) = await SignedIn(browser);
+        var old = jar.Session!;
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, "/bff/logout", jar)).StatusCode); // sem o token CSRF, nada acontece
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/bff/user", jar)).StatusCode);
+        var out1 = await Send(browser, HttpMethod.Post, "/bff/logout", jar, tweak: Csrf(csrf));
+        Assert.Equal(HttpStatusCode.NoContent, out1.StatusCode);
+        Assert.Null(jar.Session);
+        var stolen = new Jar();
+        stolen.Cookies["__Host-agw.session"] = old; // quem tivesse copiado o cookie
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/bff/user", stolen)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/admin/users", stolen)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/bff/logout", new Jar())).StatusCode); // idempotente
+    }
+
+    // ---------- encaminhamento e CSRF ----------
+
+    [LabFact]
+    public async Task Sessao_encaminha_a_listagem_com_o_token_do_servidor_e_so_o_caminho_de_usuarios()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var (jar, _) = await SignedIn(browser);
+        var list = await Send(browser, HttpMethod.Get, "/api/admin/users?search=maria&pageSize=5&sortBy=username", jar);
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        var body = await list.Content.ReadAsStringAsync();
+        var j = JsonDocument.Parse(body).RootElement;
+        Assert.Contains(j.GetProperty("items").EnumerateArray(), i => i.GetProperty("username").GetString() == "maria.souza");
+        Assert.DoesNotContain(ApiLab.SeededCpf, body);
+        Assert.DoesNotContain("cpf", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no-store", list.Headers.CacheControl!.ToString());
+        var one = await Send(browser, HttpMethod.Get, $"/api/admin/users/{f.Lab.PersonId}", jar);
+        Assert.Equal(HttpStatusCode.OK, one.StatusCode);
+        var prov = await Send(browser, HttpMethod.Get, $"/api/admin/users/{f.Lab.PersonId}/provisioning", jar);
+        Assert.Equal(HttpStatusCode.OK, prov.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Get, "/api/admin/users?status=Qualquer", jar)).StatusCode); // erro da API repassado como está
+        // nada além de /api/admin/users é encaminhado (nem convites, nem auditoria, nem as rotas públicas)
+        foreach (var p in new[] { "/api/admin/audit-events", "/api/admin/invitations", "/api/invitations/accept", "/api/qualquer" })
+            Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Get, p, jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(browser, HttpMethod.Delete, $"/api/admin/users/{f.Lab.PersonId}", jar, tweak: r => r.Headers.Add("X-CSRF-Token", "x"))).StatusCode);
+    }
+
+    [LabFact]
+    public async Task Comandos_sem_token_CSRF_com_token_errado_ou_de_outra_origem_sao_recusados_antes_da_API()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var (jar, csrf) = await SignedIn(browser);
+        var before = await Count("SELECT count(*) FROM identity.identities");
+        var username = $"bff.csrf{Interlocked.Increment(ref _seq)}";
+        object Body() => new { username, fullName = "Pessoa Csrf Silva", email = $"{username}@example.test", cpf = AdminApiCreateTests.Cpf() };
+        void Key(HttpRequestMessage r) => r.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        var attempts = new (string Name, Action<HttpRequestMessage> Tweak)[]
+        {
+            ("sem token", Key),
+            ("token errado", r => { Key(r); r.Headers.Add("X-CSRF-Token", "errado"); }),
+            ("token vazio", r => { Key(r); r.Headers.TryAddWithoutValidation("X-CSRF-Token", ""); }),
+            ("token duplicado", r => { Key(r); r.Headers.Add("X-CSRF-Token", [csrf, csrf]); }),
+            ("outra origem", r => { Key(r); Csrf(csrf)(r); r.Headers.Add("Origin", "https://evil.example"); }),
+            ("cross-site", r => { Key(r); Csrf(csrf)(r); r.Headers.Add("Sec-Fetch-Site", "cross-site"); }),
+        };
+        foreach (var (name, tweak) in attempts)
+        {
+            foreach (var (m, p) in new[] { (HttpMethod.Post, "/api/admin/users"), (HttpMethod.Put, $"/api/admin/users/{f.Lab.PersonId}"), (HttpMethod.Post, $"/api/admin/users/{f.Lab.PersonId}/activate") })
+            {
+                var r = await Send(browser, m, p, jar, Body(), tweak);
+                Assert.True(r.StatusCode == HttpStatusCode.Forbidden, $"{name} {m} {p}: {(int)r.StatusCode}");
+                Assert.Contains("csrf-failed", await r.Content.ReadAsStringAsync());
+            }
+        }
+
+        Assert.Equal(before, await Count("SELECT count(*) FROM identity.identities")); // a API não foi tocada
+        var ok = await Send(browser, HttpMethod.Post, "/api/admin/users", jar, Body(), r => { Key(r); Csrf(csrf)(r); r.Headers.Add("Origin", Host); r.Headers.Add("Sec-Fetch-Site", "same-origin"); });
+        Assert.Equal(HttpStatusCode.Created, ok.StatusCode);
+        Assert.Equal(before + 1, await Count("SELECT count(*) FROM identity.identities"));
+        // GET não exige CSRF (não altera nada)
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/admin/users", jar)).StatusCode);
+    }
+
+    [LabFact]
+    public async Task Cadastro_edicao_e_status_atravessam_o_BFF_com_idempotencia_e_versao_preservadas()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var (jar, csrf) = await SignedIn(browser);
+        var username = $"bff.ok{Interlocked.Increment(ref _seq)}";
+        var key = Guid.NewGuid().ToString();
+        object Body() => new { username, fullName = "Pessoa Via Bff", email = $"{username}@example.test", cpf = AdminApiCreateTests.Cpf() };
+        Action<HttpRequestMessage> Cmd(string? idem = null) => r => { Csrf(csrf)(r); if (idem is not null) r.Headers.Add("Idempotency-Key", idem); };
+        var cpf = AdminApiCreateTests.Cpf();
+        var payload = new { username, fullName = "Pessoa Via Bff", email = $"{username}@example.test", cpf };
+        var created = await Send(browser, HttpMethod.Post, "/api/admin/users", jar, payload, Cmd(key));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("personId").GetGuid();
+        var replay = await Send(browser, HttpMethod.Post, "/api/admin/users", jar, payload, Cmd(key)); // reenvio com a MESMA chave e o mesmo conteúdo
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        Assert.Equal("true", replay.Headers.GetValues("Idempotent-Replayed").Single());
+        Assert.Equal(1, await Count($"SELECT count(*) FROM identity.identities WHERE username = '{username}'"));
+        var put = await Send(browser, HttpMethod.Put, $"/api/admin/users/{id}", jar, new { fullName = "Pessoa Editada Bff", expectedVersion = 1 }, Cmd());
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var stale = await Send(browser, HttpMethod.Put, $"/api/admin/users/{id}", jar, new { fullName = "Outra Edicao", expectedVersion = 1 }, Cmd());
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("version-conflict", await stale.Content.ReadAsStringAsync());
+        var act = await Send(browser, HttpMethod.Post, $"/api/admin/users/{id}/activate", jar, new { expectedVersion = 2 }, Cmd());
+        Assert.Equal(HttpStatusCode.OK, act.StatusCode);
+        Assert.Equal("Active", JsonDocument.Parse(await act.Content.ReadAsStringAsync()).RootElement.GetProperty("status").GetString());
+        _ = Body();
+    }
+
+    // ---------- falhas, limites, vazamentos, configuração ----------
+
+    [LabFact]
+    public async Task Limite_da_API_e_repassado_com_Retry_After_e_falha_a_montante_vira_503_sem_detalhes()
+    {
+        var cfg = f.Lab.Config();
+        cfg["AdminApi:RateLimiting:ReadPermitLimit"] = "2";
+        await using var limited = f.Lab.Factory(cfg);
+        await using var bff = NewBff(limited);
+        using var browser = Browser(bff);
+        var (jar, csrf) = await SignedIn(browser);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/admin/users", jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/admin/users", jar)).StatusCode);
+        var blocked = await Send(browser, HttpMethod.Get, "/api/admin/users", jar);
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        Assert.NotNull(blocked.Headers.RetryAfter);
+
+        await using var api = f.Lab.Factory();
+        await using var down = NewBff(api, upstream: () => new ThrowingHandler());
+        using var b2 = Browser(down);
+        var (jar2, csrf2) = await SignedIn(b2);
+        var get = await Send(b2, HttpMethod.Get, "/api/admin/users", jar2);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
+        Assert.Contains("\"outcome\":\"notApplicable\"", await get.Content.ReadAsStringAsync());
+        var post = await Send(b2, HttpMethod.Post, "/api/admin/users", jar2, new { x = 1 }, r => { Csrf(csrf2)(r); r.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString()); });
+        var text = await post.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, post.StatusCode);
+        Assert.Contains("outcome-unknown", text); // comando enviado sem resposta: resultado desconhecido
+        Assert.DoesNotContain("Exception", text);
+        Assert.DoesNotContain("admin-api.test", text);
+        _ = csrf;
+    }
+
+    private sealed class ThrowingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => throw new HttpRequestException("conexão recusada");
+    }
+
+    private sealed class Status401Handler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+    }
+
+    [LabFact]
+    public async Task Token_recusado_pela_API_encerra_a_sessao()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api, upstream: () => new Status401Handler());
+        using var browser = Browser(bff);
+        var (jar, _) = await SignedIn(browser);
+        var r = await Send(browser, HttpMethod.Get, "/api/admin/users", jar);
+        Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/bff/user", jar)).StatusCode); // sessão removida
+    }
+
+    [LabFact]
+    public async Task Tokens_codigos_e_dados_pessoais_nao_aparecem_em_logs_respostas_ou_cookies()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var (jar, csrf) = await SignedIn(browser);
+        var cpf = AdminApiCreateTests.Cpf();
+        var username = $"bff.log{Interlocked.Increment(ref _seq)}";
+        var res = await Send(browser, HttpMethod.Post, "/api/admin/users", jar, new { username, fullName = "Pessoa Sigilosa Bff", email = $"{username}@example.test", cpf }, r => { Csrf(csrf)(r); r.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString()); });
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+        await Send(browser, HttpMethod.Get, "/api/admin/users?search=Sigilosa", jar);
+        var logs = string.Join('\n', bff.Logs.Lines);
+        foreach (var leak in new[] { cpf, "Sigilosa", username, csrf, jar.Session!, "eyJ", "client_secret", "access_token", File.ReadAllText(LabEnv.Secret("LAB_BFF_SECRET_FILE")).Trim() })
+            Assert.DoesNotContain(leak, logs);
+        foreach (var raw in jar.Raw) Assert.DoesNotContain("eyJ", raw);
+        Assert.DoesNotContain(cpf, await res.Content.ReadAsStringAsync());
+    }
+
+    [LabFact]
+    public async Task Configuracao_insegura_ou_incompleta_impede_o_BFF_de_iniciar()
+    {
+        var api = f.Lab.Factory();
+        await using var _ = api;
+        var cases = new Dictionary<string, Action<Dictionary<string, string?>>>
+        {
+            ["sem ClientId"] = c => c.Remove("Bff:ClientId"),
+            ["segredo inexistente"] = c => c["Bff:ClientSecretFile"] = "/nao/existe.secret",
+            ["metadados http sem consentimento"] = c => { c["Bff:RequireHttpsMetadata"] = "true"; },
+            ["authority http"] = c => { c["Bff:Authority"] = "http://auth.example.test"; c["Bff:RequireHttpsMetadata"] = "true"; c["Bff:AllowInsecureMetadata"] = "false"; c["Bff:MetadataAddress"] = "https://auth.example.test/x"; },
+            ["API inválida"] = c => c["Bff:AdminApiBaseUrl"] = "nao-e-url",
+            ["offline_access"] = c => c["Bff:Scopes"] = "openid profile offline_access",
+            ["sem openid"] = c => c["Bff:Scopes"] = "profile",
+            ["sessão longa demais"] = c => c["Bff:SessionMaxMinutes"] = "100000",
+            ["WebRoot inexistente"] = c => c["Bff:WebRoot"] = "/nao/existe",
+        };
+        foreach (var (name, mutate) in cases)
+        {
+            var cfg = Config();
+            mutate(cfg);
+            await using var bff = NewBff(api, cfg);
+            Assert.True(Record.Exception(() => bff.CreateClient()) is not null, $"'{name}' deveria impedir a partida");
+        }
+
+        Assert.Equal("/admin/usuarios", BffApp.SafeLocalPath(null));
+        Assert.Equal("/admin/usuarios", BffApp.SafeLocalPath("/outra"));
+        Assert.Equal("/admin/usuarios", BffApp.SafeLocalPath("/admin\\..\\x"));
+        Assert.Equal("/admin/usuarios/abc", BffApp.SafeLocalPath("/admin/usuarios/abc"));
+        await Task.CompletedTask;
+    }
+}

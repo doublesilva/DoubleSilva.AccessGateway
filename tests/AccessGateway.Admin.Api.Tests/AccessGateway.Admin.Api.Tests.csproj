@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <!-- T09.6.1: testes da API administrativa de consulta. Em processo (WebApplicationFactory) contra PostgreSQL 17 e Authelia 4.39.28 DESCARTÁVEIS
        (laboratório tests/admin-api/run.sh). Sem PostgreSQL/Authelia no ambiente, os testes que os exigem são marcados como ignorados (o laboratório proíbe ignorados). -->
@@ -24,6 +24,8 @@
     <ProjectReference Include="..\..\src\AccessGateway.Admin.Api\AccessGateway.Admin.Api.csproj" />
     <!-- só para SEMEAR dados como dono; a API não referencia Application nem Protection -->
     <ProjectReference Include="..\..\src\AccessGateway.Identity.Application\AccessGateway.Identity.Application.csproj" />
+    <!-- T09.8.1: BFF do portal administrativo, testado em processo contra o Authelia descartável e a Admin API -->
+    <ProjectReference Include="..\..\src\AccessGateway.Web.Bff\AccessGateway.Web.Bff.csproj" />
   </ItemGroup>
 
 </Project>

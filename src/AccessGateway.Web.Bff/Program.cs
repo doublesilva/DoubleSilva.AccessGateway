@@ -1,0 +1,301 @@
+﻿using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.AspNetCore.Mvc;
+
+AccessGateway.Web.Bff.BffApp.Build(args).Run();
+
+namespace AccessGateway.Web.Bff
+{
+    /// <summary>Marcador do assembly (ponto de apoio para testes em processo).</summary>
+    public sealed class BffMarker;
+
+    public static class BffApp
+    {
+        public const string CookieScheme = "agw";
+        public const string OidcScheme = "oidc";
+        public const string CsrfItem = "agw.csrf";
+        public const string CsrfHeader = "X-CSRF-Token";
+        public const string HttpClientName = "admin-api";
+
+        public static WebApplication Build(string[] args)
+        {
+            var builder = WebApplication.CreateBuilder(args);
+            builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning); // o log de requisições do ASP.NET leva caminho e consulta (ids, buscas): fora
+            builder.Logging.AddFilter("Microsoft.AspNetCore.Authentication", LogLevel.Error);
+
+            builder.Services.AddSingleton<IValidateOptions<BffOptions>, BffOptionsValidator>();
+            builder.Services.TryAddSingleton(TimeProvider.System);
+            builder.Services.AddOptions<BffOptions>().Bind(builder.Configuration.GetSection(BffOptions.Section)).ValidateOnStart();
+            builder.Services.AddSingleton<MemorySessionStore>();
+            builder.Services.AddHttpClient(HttpClientName).ConfigureHttpClient((sp, c) =>
+            {
+                var o = sp.GetRequiredService<IOptions<BffOptions>>().Value;
+                c.BaseAddress = new Uri(o.AdminApiBaseUrl);
+                c.Timeout = TimeSpan.FromSeconds(o.UpstreamTimeoutSeconds);
+            }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+
+            builder.Services.AddAuthentication(o =>
+            {
+                o.DefaultScheme = CookieScheme;
+                o.DefaultChallengeScheme = OidcScheme;
+            }).AddCookie(CookieScheme).AddOpenIdConnect(OidcScheme, _ => { });
+
+            builder.Services.AddOptions<CookieAuthenticationOptions>(CookieScheme).Configure<IOptions<BffOptions>, MemorySessionStore>((c, bff, store) =>
+            {
+                var o = bff.Value;
+                c.Cookie.Name = o.AllowInsecureCookies ? "agw.session" : "__Host-agw.session"; // __Host-: Secure, Path=/, sem Domain
+                c.Cookie.HttpOnly = true;
+                c.Cookie.SecurePolicy = o.AllowInsecureCookies ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
+                c.Cookie.SameSite = SameSiteMode.Lax;
+                c.Cookie.Path = "/";
+                c.SessionStore = store;
+                c.SlidingExpiration = false;
+                c.ExpireTimeSpan = TimeSpan.FromMinutes(o.SessionMaxMinutes);
+                c.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
+                c.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
+            });
+
+            builder.Services.AddOptions<OpenIdConnectOptions>(OidcScheme).Configure<IOptions<BffOptions>, TimeProvider>((c, bff, clock) =>
+            {
+                var o = bff.Value;
+                c.Authority = o.Authority;
+                if (o.MetadataAddress is not null) c.MetadataAddress = o.MetadataAddress;
+                c.RequireHttpsMetadata = o.RequireHttpsMetadata;
+                c.ClientId = o.ClientId;
+                c.ClientSecret = File.ReadAllText(o.ClientSecretFile).Trim();
+                c.ResponseType = "code";
+                c.ResponseMode = "query";
+                c.UsePkce = true;
+                c.SaveTokens = true;
+                c.GetClaimsFromUserInfoEndpoint = true; // o Authelia entrega name/preferred_username/email no userinfo (canal do servidor, com o access token)
+                c.MapInboundClaims = false;
+                c.CallbackPath = "/bff/callback";
+                c.SignInScheme = CookieScheme;
+                c.Scope.Clear();
+                foreach (var s in o.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries)) c.Scope.Add(s);
+                c.CorrelationCookie.SameSite = SameSiteMode.Lax; // o retorno do Authelia é uma navegação GET de nível superior
+                c.CorrelationCookie.SecurePolicy = o.AllowInsecureCookies ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
+                c.NonceCookie.SameSite = SameSiteMode.Lax;
+                c.NonceCookie.SecurePolicy = o.AllowInsecureCookies ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
+                c.TokenValidationParameters.NameClaimType = "name";
+                c.TokenValidationParameters.ValidIssuer = o.Authority;
+                c.Events.OnRemoteFailure = ctx =>
+                {
+                    // state/nonce/issuer inválidos, erro do provedor, usuário cancelou: nada de detalhe na URL nem em log; sem sessão
+                    ctx.HandleResponse();
+                    ctx.Response.Redirect("/admin/login-falhou");
+                    return Task.CompletedTask;
+                };
+                c.Events.OnTicketReceived = ctx =>
+                {
+                    var access = ctx.Properties?.GetTokenValue("access_token");
+                    var now = clock.GetUtcNow();
+                    DateTimeOffset? tokenExp = null;
+                    var admin = false;
+                    if (access is not null)
+                    {
+                        try
+                        {
+                            var jwt = new JsonWebToken(access);
+                            admin = jwt.Claims.Any(x => x.Type == o.GroupsClaim && x.Value == o.AdminGroup);
+                            tokenExp = new DateTimeOffset(DateTime.SpecifyKind(jwt.ValidTo, DateTimeKind.Utc));
+                        }
+                        catch (ArgumentException)
+                        {
+                            admin = false;
+                        }
+                    }
+
+                    var expires = tokenExp is { } t ? new[] { now.AddMinutes(o.SessionMaxMinutes), t.AddSeconds(-30) }.Min() : now;
+                    if (!admin || expires <= now.AddSeconds(30))
+                    {
+                        // sem gateway-admin (ou token já vencendo): nenhuma sessão é criada; o React mostra "acesso negado"
+                        ctx.HandleResponse();
+                        ctx.Response.Redirect(admin ? "/admin/login-falhou" : "/admin/acesso-negado");
+                        return Task.CompletedTask;
+                    }
+
+                    ctx.Properties!.ExpiresUtc = expires;
+                    ctx.Properties.IsPersistent = false;
+                    ctx.Properties.Items[CsrfItem] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                    ctx.Properties.StoreTokens(ctx.Properties.GetTokens().Where(x => x.Name == "access_token")); // só o necessário ao encaminhamento: sem id_token nem refresh_token
+                    return Task.CompletedTask;
+                };
+            });
+
+            var app = builder.Build();
+            var options = app.Services.GetRequiredService<IOptions<BffOptions>>().Value;
+
+            app.Use(async (ctx, next) =>
+            {
+                ctx.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+                ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                ctx.Response.Headers["X-Frame-Options"] = "DENY";
+                ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+                if (ctx.Request.Path.StartsWithSegments("/bff") || ctx.Request.Path.StartsWithSegments("/api")) ctx.Response.Headers.CacheControl = "no-store";
+                await next();
+            });
+            app.UseAuthentication();
+
+            app.MapGet("/bff/login", (string? returnUrl) => Results.Challenge(new AuthenticationProperties { RedirectUri = SafeLocalPath(returnUrl) }, [OidcScheme]));
+
+            app.MapGet("/bff/user", async (HttpContext http) =>
+            {
+                var auth = await http.AuthenticateAsync(CookieScheme);
+                if (!auth.Succeeded) return Results.Json(new { authenticated = false }, statusCode: StatusCodes.Status401Unauthorized);
+                var p = auth.Principal!;
+                string? Claim(string type) => p.FindFirst(type)?.Value;
+                return Results.Json(new
+                {
+                    authenticated = true,
+                    name = Claim("name") ?? Claim("preferred_username") ?? Claim("email"),
+                    username = Claim("preferred_username"),
+                    email = Claim("email"),
+                    csrfToken = auth.Properties!.Items[CsrfItem],
+                    expiresAt = auth.Properties.ExpiresUtc,
+                });
+            });
+
+            app.MapPost("/bff/logout", async (HttpContext http) =>
+            {
+                var auth = await http.AuthenticateAsync(CookieScheme);
+                if (!auth.Succeeded) return Results.StatusCode(StatusCodes.Status204NoContent); // idempotente
+                if (!CsrfValid(http, auth)) return Problem(403, "csrf-failed", "Requisição recusada.");
+                await http.SignOutAsync(CookieScheme); // remove a sessão do servidor e o cookie (logout LOCAL: a sessão do Authelia não é encerrada)
+                return Results.StatusCode(StatusCodes.Status204NoContent);
+            });
+
+            // Encaminhamento autenticado: SOMENTE /api/admin/users (privilégio mínimo do portal desta tarefa); o token vem da sessão, nunca do navegador.
+            app.Map("/api/admin/users/{**rest}", async (HttpContext http, IHttpClientFactory clients, MemorySessionStore store, ILoggerFactory lf) =>
+                await Forward(http, clients, store, lf, options));
+            app.Map("/api/admin/users", async (HttpContext http, IHttpClientFactory clients, MemorySessionStore store, ILoggerFactory lf) =>
+                await Forward(http, clients, store, lf, options));
+            app.Map("/api/{**rest}", () => Problem(404, "not-found", "Recurso inexistente."));
+            app.Map("/bff/{**rest}", () => Problem(404, "not-found", "Recurso inexistente."));
+
+            if (!string.IsNullOrWhiteSpace(options.WebRoot))
+            {
+                var files = new PhysicalFileProvider(Path.GetFullPath(options.WebRoot));
+                app.UseStaticFiles(new StaticFileOptions { FileProvider = files, OnPrepareResponse = c => { if (c.File.Name == "index.html") c.Context.Response.Headers.CacheControl = "no-store"; } });
+                app.MapFallback(async (HttpContext http) =>
+                {
+                    if (!HttpMethods.IsGet(http.Request.Method) || Path.HasExtension(http.Request.Path.Value)) return Results.NotFound();
+                    http.Response.Headers.CacheControl = "no-store";
+                    return Results.File(files.GetFileInfo("index.html").PhysicalPath!, "text/html; charset=utf-8");
+                });
+            }
+
+            return app;
+        }
+
+        /// <summary>Só caminhos locais absolutos; qualquer outra coisa (URL externa, //host, \\) vira a raiz da área administrativa.</summary>
+        public static string SafeLocalPath(string? returnUrl)
+        {
+            const string fallback = "/admin/usuarios";
+            if (string.IsNullOrEmpty(returnUrl) || returnUrl.Length > 200 || returnUrl[0] != '/' || returnUrl.StartsWith("//", StringComparison.Ordinal) || returnUrl.Contains('\\') || returnUrl.Any(char.IsControl)) return fallback;
+            return returnUrl.StartsWith("/admin", StringComparison.Ordinal) ? returnUrl : fallback;
+        }
+
+        private static IResult Problem(int status, string code, string title)
+            => Results.Json(new ProblemDetails { Status = status, Title = title, Type = $"urn:accessgateway:problem:{code}" }, statusCode: status, contentType: "application/problem+json");
+
+        /// <summary>Token de sincronização por sessão (cabeçalho) + conferência de Origin/Sec-Fetch-Site. SameSite=Lax do cookie é a terceira camada.</summary>
+        private static bool CsrfValid(HttpContext http, AuthenticateResult auth)
+        {
+            if (auth.Properties?.Items.TryGetValue(CsrfItem, out var expected) != true || string.IsNullOrEmpty(expected)) return false;
+            var header = http.Request.Headers[CsrfHeader];
+            if (header.Count != 1 || header[0] is not { Length: > 0 } got) return false;
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(got), Encoding.UTF8.GetBytes(expected))) return false;
+            var origin = http.Request.Headers.Origin;
+            if (origin.Count > 0)
+            {
+                if (origin.Count != 1 || !Uri.TryCreate(origin[0], UriKind.Absolute, out var o)) return false;
+                if (!string.Equals(o.Authority, http.Request.Host.Value, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            else if (http.Request.Headers.TryGetValue("Sec-Fetch-Site", out var site) && site.Count > 0 && site[0] is not ("same-origin" or "none"))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static readonly string[] ForwardedResponseHeaders = ["Content-Type", "Retry-After", "X-Correlation-Id", "Idempotent-Replayed", "Location"];
+
+        private static async Task<IResult> Forward(HttpContext http, IHttpClientFactory clients, MemorySessionStore store, ILoggerFactory lf, BffOptions options)
+        {
+            var auth = await http.AuthenticateAsync(CookieScheme);
+            if (!auth.Succeeded) return Problem(401, "unauthenticated", "Sessão ausente ou expirada.");
+            if (http.Request.Method is not ("GET" or "POST" or "PUT")) return Problem(405, "method-not-allowed", "Método não permitido.");
+            var unsafeMethod = !(HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method));
+            if (unsafeMethod && !CsrfValid(http, auth)) return Problem(403, "csrf-failed", "Requisição recusada.");
+            var access = auth.Properties!.GetTokenValue("access_token");
+            if (access is null) { await http.SignOutAsync(CookieScheme); return Problem(401, "unauthenticated", "Sessão ausente ou expirada."); }
+
+            using var request = new HttpRequestMessage(new HttpMethod(http.Request.Method), http.Request.Path.Value + http.Request.QueryString.Value);
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", access);
+            request.Headers.Accept.ParseAdd("application/json");
+            if (http.Request.Headers.TryGetValue("Idempotency-Key", out var idem) && idem.Count == 1) request.Headers.TryAddWithoutValidation("Idempotency-Key", idem[0]);
+            if (unsafeMethod)
+            {
+                http.Features.Get<IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = 16 * 1024;
+                byte[] body;
+                try
+                {
+                    using var ms = new MemoryStream();
+                    await http.Request.Body.CopyToAsync(ms, http.RequestAborted);
+                    body = ms.ToArray();
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    return Problem(413, "payload-too-large", "Corpo da requisição grande demais.");
+                }
+
+                request.Content = new ByteArrayContent(body);
+                if (http.Request.ContentType is { } ct) request.Content.Headers.TryAddWithoutValidation("Content-Type", ct);
+            }
+
+            HttpResponseMessage response;
+            try
+            {
+                response = await clients.CreateClient(HttpClientName).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, http.RequestAborted);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                lf.CreateLogger("Bff").LogWarning("upstream-failed method={Method}", http.Request.Method); // sem caminho, consulta ou corpo
+                return Results.Json(new ProblemDetails
+                {
+                    Status = 503, Title = unsafeMethod ? "Resultado desconhecido." : "Serviço temporariamente indisponível.", Type = $"urn:accessgateway:problem:{(unsafeMethod ? "outcome-unknown" : "unavailable")}",
+                    Extensions = { ["outcome"] = unsafeMethod ? "unknown" : "notApplicable" },
+                }, statusCode: 503, contentType: "application/problem+json");
+            }
+
+            using (response)
+            {
+                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+                {
+                    await http.SignOutAsync(CookieScheme); // o token não vale mais para a API: a sessão acaba e o React volta ao login
+                    return Problem(401, "unauthenticated", "Sessão ausente ou expirada.");
+                }
+
+                http.Response.StatusCode = (int)response.StatusCode;
+                foreach (var h in ForwardedResponseHeaders)
+                {
+                    if (response.Headers.TryGetValues(h, out var v) || response.Content.Headers.TryGetValues(h, out v)) http.Response.Headers[h] = v.ToArray();
+                }
+
+                await response.Content.CopyToAsync(http.Response.Body, http.RequestAborted);
+                return Results.Empty;
+            }
+        }
+    }
+}

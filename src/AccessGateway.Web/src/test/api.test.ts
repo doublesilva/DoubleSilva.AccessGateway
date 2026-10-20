@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createAdminApi } from '../api/admin';
 import { createInvitationsApi } from '../api/invitations';
 import { readInviteToken } from '../lib/inviteLink';
 import { validCpf, validPassword, validPhone, validUsername } from '../lib/validation';
@@ -88,5 +89,80 @@ describe('token do convite e validações de interface', () => {
     expect(validPassword(' espaco-na-ponta-12345')).not.toBeNull();
     expect(validPassword('a'.repeat(129))).not.toBeNull();
     expect(validPassword('com-controle\u0007-1234567')).not.toBeNull();
+  });
+});
+
+describe('cliente da API administrativa (via BFF)', () => {
+  const userJson = { personId: '11111111-1111-4111-8111-111111111111', fullName: 'Ana', username: 'ana', email: 'a@e.test', phone: null, status: 'Pending', identityVersion: 2 };
+  const adminApi = (f: unknown) => createAdminApi(f as typeof fetch);
+  const call = (f: ReturnType<typeof respond>, i = 0) => f.mock.calls[i] as unknown as [string, RequestInit];
+
+  it('consulta de mesma origem, com cookie de sessão apenas, sem cache nem Referer, e parâmetros da API', async () => {
+    const f = respond(200, { items: [userJson], page: 2, pageSize: 20, totalCount: 21, totalPages: 2 });
+    const out = await adminApi(f).list({ search: ' ana ', status: 'Active', sortBy: 'fullName', sortDirection: 'desc', page: 2, pageSize: 20 });
+    expect(out.ok && out.data.totalCount).toBe(21);
+    const [url, init] = call(f);
+    expect(url).toBe('/api/admin/users?search=ana&status=Active&sortBy=fullName&sortDirection=desc&page=2&pageSize=20');
+    expect(init).toMatchObject({ method: 'GET', credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer' });
+    expect((init.headers as Record<string, string>)['X-CSRF-Token']).toBeUndefined(); // leitura não leva CSRF
+    expect(init.body).toBeUndefined();
+    expect(JSON.stringify(init)).not.toMatch(/Authorization|Bearer/i); // o navegador não conhece o token da API
+  });
+
+  it('comandos levam CSRF; cadastro leva Idempotency-Key; CPF só quando informado', async () => {
+    const created = respond(201, { ...userJson, directoryProvisioning: 'Pending', idempotentReplay: true });
+    const c = await adminApi(created).create({ username: 'ana', fullName: 'Ana', email: 'a@e.test', cpf: '52998224725' }, 'k-1', 'csrf-1');
+    expect(c.ok && c.data.replayed).toBe(true);
+    const [curl, cinit] = call(created);
+    expect(curl).toBe('/api/admin/users');
+    expect(cinit.headers).toMatchObject({ 'X-CSRF-Token': 'csrf-1', 'Idempotency-Key': 'k-1', 'Content-Type': 'application/json' });
+    expect(JSON.parse(cinit.body as string)).toEqual({ username: 'ana', fullName: 'Ana', email: 'a@e.test', cpf: '52998224725' });
+    const upd = respond(200, { ...userJson, changed: false });
+    await adminApi(upd).update('id 1', { expectedVersion: 2, fullName: 'Ana B', phone: null }, 'csrf-2');
+    const [uurl, uinit] = call(upd);
+    expect(uurl).toBe('/api/admin/users/id%201');
+    expect(uinit.method).toBe('PUT');
+    expect(JSON.parse(uinit.body as string)).toEqual({ expectedVersion: 2, fullName: 'Ana B', phone: null }); // sem cpf quando vazio, sem campos não alterados
+    const st = respond(200, { ...userJson, status: 'Active', changed: true });
+    const s = await adminApi(st).setStatus('abc', 'activate', 2, 'csrf-3');
+    expect(s.ok && s.data.changed).toBe(true);
+    expect(call(st)[0]).toBe('/api/admin/users/abc/activate');
+    expect(JSON.parse(call(st)[1].body as string)).toEqual({ expectedVersion: 2 });
+  });
+
+  it('mapeia erros: sessão, permissão, CSRF, conflitos, pendências, limite, desconhecido e rede', async () => {
+    const run = (status: number, body: unknown, headers?: Record<string, string>) => adminApi(respond(status, body, headers)).setStatus('a', 'activate', 1, 'c');
+    const kind = async (p: ReturnType<typeof run>) => { const r = await p; return r.ok ? 'ok' : r.error; };
+    expect(await kind(run(401, problem('unauthenticated')))).toEqual({ kind: 'unauthenticated' });
+    expect(await kind(run(403, problem('csrf-failed')))).toEqual({ kind: 'csrf' });
+    expect(await kind(run(403, null))).toEqual({ kind: 'forbidden' });
+    expect(await kind(run(404, problem('not-found')))).toEqual({ kind: 'not-found' });
+    expect(await kind(run(409, problem('version-conflict')))).toEqual({ kind: 'version-conflict' });
+    expect(await kind(run(409, problem('invalid-transition')))).toEqual({ kind: 'invalid-transition' });
+    expect(await kind(run(409, problem('activation-not-ready', { pendingSteps: ['directoryAccount', 7, 'initialPassword'] })))).toEqual({ kind: 'activation-not-ready', pendingSteps: ['directoryAccount', 'initialPassword'] });
+    expect(await kind(run(409, problem('idempotency-key-conflict')))).toEqual({ kind: 'idempotency-key-conflict' });
+    expect(await kind(run(409, problem('conflict', { fields: ['Email'] })))).toEqual({ kind: 'conflict', fields: ['Email'] });
+    expect(await kind(run(400, problem('validation', { errors: [{ field: 'Cpf', code: 'x' }, { field: 'Cpf', code: 'y' }] })))).toEqual({ kind: 'validation', fields: ['Cpf'] });
+    expect(await kind(run(429, null, { 'Retry-After': '12' }))).toEqual({ kind: 'rate-limited', retryAfterSeconds: 12 });
+    expect(await kind(run(429, null))).toEqual({ kind: 'rate-limited', retryAfterSeconds: 60 });
+    expect(await kind(run(503, problem('outcome-unknown')))).toEqual({ kind: 'outcome-unknown' });
+    expect(await kind(run(503, problem('unavailable')))).toEqual({ kind: 'unavailable' });
+    expect(await kind(run(500, null))).toEqual({ kind: 'failed' });
+    expect(await kind(run(200, { oops: true }))).toEqual({ kind: 'failed' });
+    expect(await kind(adminApi(async () => { throw new TypeError('x'); }).setStatus('a', 'disable', 1, 'c'))).toEqual({ kind: 'network' });
+  });
+
+  it('sessão, logout e provisionamento', async () => {
+    const me = await adminApi(respond(200, { authenticated: true, name: 'Ana', username: 'ana', email: 'a@e.test', csrfToken: 'tok' })).session();
+    expect(me).toEqual({ ok: true, data: { name: 'Ana', username: 'ana', email: 'a@e.test', csrfToken: 'tok' } });
+    expect(await adminApi(respond(401, { authenticated: false })).session()).toEqual({ ok: false, error: { kind: 'unauthenticated' } });
+    const out = respond(204, null);
+    await adminApi(out).logout('tok');
+    expect(call(out)[0]).toBe('/bff/logout');
+    expect(call(out)[1].method).toBe('POST');
+    expect(call(out)[1].headers).toMatchObject({ 'X-CSRF-Token': 'tok' });
+    const pv = await adminApi(respond(200, { overallStatus: 'OutOfSync', identityVersion: 3, lastSucceededIdentityVersion: 2, pendingCount: 1 })).provisioning('x');
+    expect(pv.ok && pv.data.overallStatus).toBe('OutOfSync');
+    expect(pv.ok && pv.data.pendingCount).toBe(1);
   });
 });

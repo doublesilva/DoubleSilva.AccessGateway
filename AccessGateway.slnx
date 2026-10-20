@@ -9,6 +9,7 @@
     <Project Path="src/AccessGateway.Identity.Protection/AccessGateway.Identity.Protection.csproj" />
     <Project Path="src/AccessGateway.Lldap/AccessGateway.Lldap.csproj" />
     <Project Path="src/AccessGateway.Users/AccessGateway.Users.csproj" />
+    <Project Path="src/AccessGateway.Web.Bff/AccessGateway.Web.Bff.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AccessGateway.Admin.Api.Tests/AccessGateway.Admin.Api.Tests.csproj" />
