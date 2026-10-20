@@ -139,7 +139,7 @@ public class AdminListTests
             Assert.Equal(AdminReadOutcome.Invalid, (await reader.ListAsync(q)).Outcome);
         Assert.Equal(AdminReadOutcome.Found, (await reader.ListAsync(Q(size: AdminListQuery.MaxPageSize))).Outcome);
 
-        await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList()[^2]);
+        await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList()[^3]);
         Assert.Equal(AdminReadOutcome.Unavailable, (await reader.ListAsync(Q())).Outcome); // falha de armazenamento nunca vira lista vazia
     }
 

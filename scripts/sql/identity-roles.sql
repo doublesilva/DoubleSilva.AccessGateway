@@ -57,3 +57,9 @@ BEGIN
 END $$;
 GRANT USAGE ON SCHEMA identity TO agw_api_ro;
 GRANT SELECT ON identity.identities_for_admin_read TO agw_api_ro;
+
+-- ===== T09.6.7 — estado de provisionamento para a consulta administrativa =====
+-- agw_api_ro lê SOMENTE a visão identity.provisioning_status_for_admin_read (migration AdminProvisioningStatusView): person_id, sequence, kind, state,
+-- identity_version, attempts, created_at, updated_at. Sem operation_id, lease_token, lease_expires_at, next_attempt_at, last_error_code ou version; a tabela
+-- provisioning_operations continua sem nenhum privilégio para este papel.
+GRANT SELECT ON identity.provisioning_status_for_admin_read TO agw_api_ro;

@@ -73,7 +73,7 @@ public class AdminReadViewTests
         Assert.True((await queue.EnqueueAsync(Guid.NewGuid(), identity.PersonId, ProvisioningKind.CreateUser)).Succeeded);
         var identities = await db.ScalarAsync<string>("SELECT string_agg(id::text || version::text, ',' ORDER BY id) FROM identity.identities");
         var ops = await queue.ListForPersonAsync(identity.PersonId);
-        var objects = "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname <> 'identities_for_admin_read' ORDER BY 1";
+        var objects = "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname NOT IN ('identities_for_admin_read', 'provisioning_status_for_admin_read') ORDER BY 1";
         var before = await Names(db, objects);
 
         await IdentityDatabase.RevertAsync(db.DataSource, Previous());
@@ -96,7 +96,7 @@ public class AdminReadViewTests
     [Fact]
     public void O_contrato_so_expoe_leitura_e_o_registro_nao_carrega_cpf()
     {
-        Assert.Equal(["GetByIdAsync", "GetByUsernameAsync", "ListAsync"], typeof(IAdminIdentityReader).GetMethods().Select(m => m.Name).Order());
+        Assert.Equal(["GetByIdAsync", "GetByUsernameAsync", "GetProvisioningAsync", "ListAsync"], typeof(IAdminIdentityReader).GetMethods().Select(m => m.Name).Order());
         Assert.DoesNotContain(typeof(AdminIdentity).GetProperties(), p => new[] { "Cpf", "Hmac", "Cipher", "Key" }.Any(w => p.Name.Contains(w, StringComparison.OrdinalIgnoreCase)));
     }
 }

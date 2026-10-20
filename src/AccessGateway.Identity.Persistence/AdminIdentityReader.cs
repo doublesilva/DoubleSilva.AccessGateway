@@ -32,13 +32,16 @@ public interface IAdminIdentityReader
 
     /// <summary>Listagem paginada/filtrada/ordenada, feita no PostgreSQL pela visão sem CPF (T09.6.6).</summary>
     Task<AdminListResult> ListAsync(AdminListQuery query, CancellationToken cancellationToken = default);
+
+    /// <summary>Estado de provisionamento derivado da outbox (T09.6.7), por uma única instrução SQL.</summary>
+    Task<AdminProvisioningResult> GetProvisioningAsync(Guid personId, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
 /// Leitura SOMENTE pela visão <c>identity.identities_for_admin_read</c> (migration <c>AdminReadView</c>). O papel <c>agw_api_ro</c> só tem SELECT nela:
 /// não lê a tabela <c>identities</c>, nem coluna alguma de CPF, nem a outbox, e não grava nada. Não usa protetor de CPF.
 /// </summary>
-public sealed class AdminIdentityReader(NpgsqlDataSource dataSource) : IAdminIdentityReader
+public sealed partial class AdminIdentityReader(NpgsqlDataSource dataSource) : IAdminIdentityReader
 {
     private const string Select = "SELECT id, username, full_name, email, phone, status, version FROM identity.identities_for_admin_read WHERE ";
 

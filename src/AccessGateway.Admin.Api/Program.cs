@@ -26,6 +26,10 @@ namespace AccessGateway.Admin.Api
     public sealed record AdminUserListResponse(IReadOnlyList<AdminUserResponse> Items, int Page, int PageSize, long TotalCount, int TotalPages);
 
 
+    /// <summary>Resumo do provisionamento (derivado da outbox). Sem posse, tokens, erros internos, CPF ou dados pessoais.</summary>
+    public sealed record AdminProvisioningResponse(Guid PersonId, long IdentityVersion, string OverallStatus, string? LastOperationType, string? LastOperationStatus, DateTimeOffset? LastOperationAt,
+        int PendingCount, int ProcessingCount, int FailedCount, int ReconciliationRequiredCount, long? LastSucceededIdentityVersion, string Source, string Message);
+
     /// <summary>Entrada do cadastro. Todas as validações e normalizações são do domínio (nenhuma regra aqui).</summary>
     public sealed record CreateUserRequest(string? FullName, string? Username, string? Email, string? Cpf, string? Phone)
     {
@@ -390,6 +394,18 @@ namespace AccessGateway.Admin.Api
                 return Results.Json(new AdminUserListResponse(
                     result.Items.Select(v => new AdminUserResponse(v.PersonId, v.FullName, v.Username, v.Email, v.Phone, v.Status.ToString(), v.Version)).ToArray(),
                     page, pageSize, result.TotalCount, totalPages));
+            });
+            users.MapGet("/{id}/provisioning", async (string id, IAdminIdentityReader svc, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                if (!Guid.TryParse(id, out var personId) || personId == Guid.Empty) return Problem(400, "invalid-id", "Identificador inválido.");
+                var result = await svc.GetProvisioningAsync(personId, ct);
+                lf.CreateLogger("AdminApi").LogInformation("admin-provisioning result={Result} status={Status}", result.Outcome, result.Summary?.OverallStatus.ToString() ?? "-"); // sem identificador nem dado pessoal
+                if (result.Outcome == AdminReadOutcome.NotFound) return Problem(404, "not-found", "Identidade não encontrada.");
+                if (result.Outcome != AdminReadOutcome.Found) return Problem(503, "unavailable", "Serviço temporariamente indisponível."); // nunca vira NotProvisioned
+                var s = result.Summary!;
+                return Results.Json(new AdminProvisioningResponse(s.PersonId, s.IdentityVersion, s.OverallStatus.ToString(), s.LastOperationType, s.LastOperationStatus, s.LastOperationAt,
+                    s.PendingCount, s.ProcessingCount, s.FailedCount, s.ReconciliationRequiredCount, s.LastSucceededIdentityVersion, "outbox",
+                    "Estado derivado apenas da fila de provisionamento (outbox) no PostgreSQL. Não consulta o LLDAP nem o Authelia e não indica se o acesso está efetivamente liberado ou bloqueado."));
             });
             return app;
         }
