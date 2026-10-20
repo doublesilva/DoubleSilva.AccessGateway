@@ -42,6 +42,7 @@ internal static class LabEnv
     public const string OtherClient = "other-app";
     public const string RolePassword = "Lab-roles-pw-0001"; // fictícia (agw_api_ro)
     public const string WritePassword = "Lab-write-pw-0002"; // fictícia (agw_api)
+    public const string InvitePassword = "Lab-invite-pw-0003"; // fictícia (agw_invite)
 
     public static string AutheliaUrl => Environment.GetEnvironmentVariable("AUTHELIA_URL")!;
 
@@ -223,6 +224,8 @@ internal sealed class ApiLab : IAsyncDisposable
 
     public string WritePasswordFile => Path.Combine(_dir, "agw_api.pw");
 
+    public string InvitePasswordFile => Path.Combine(_dir, "agw_invite.pw");
+
     public string Host { get; private init; } = "";
 
     public string DatabaseName => _name;
@@ -243,9 +246,11 @@ internal sealed class ApiLab : IAsyncDisposable
         await Exec(new NpgsqlConnectionStringBuilder(admin) { Database = name }.ConnectionString, ReadSql("identity-roles.sql"));
         await Exec(admin, $"ALTER ROLE agw_api_ro LOGIN PASSWORD '{LabEnv.RolePassword}'"); // papéis são globais no cluster: as senhas são do laboratório descartável
         await Exec(admin, $"ALTER ROLE agw_api LOGIN PASSWORD '{LabEnv.WritePassword}'");
+        await Exec(admin, $"ALTER ROLE agw_invite LOGIN PASSWORD '{LabEnv.InvitePassword}'");
         var dir = Directory.CreateTempSubdirectory("adminapi").FullName;
         await File.WriteAllTextAsync(Path.Combine(dir, "agw_api_ro.pw"), LabEnv.RolePassword);
         await File.WriteAllTextAsync(Path.Combine(dir, "agw_api.pw"), LabEnv.WritePassword);
+        await File.WriteAllTextAsync(Path.Combine(dir, "agw_invite.pw"), LabEnv.InvitePassword);
 
         // chaves de CPF FICTÍCIAS em arquivos (modo 600, como exige o carregador); as mesmas semeiam os dados e são usadas pela API de escrita
         var encKey = Enumerable.Range(0, 32).Select(n => (byte)(n * 5 + 7)).ToArray();
@@ -285,6 +290,14 @@ internal sealed class ApiLab : IAsyncDisposable
         ["AdminApi:WriteDatabase:Username"] = "agw_api",
         ["AdminApi:WriteDatabase:PasswordFile"] = WritePasswordFile,
         ["AdminApi:WriteDatabase:SslMode"] = "Disable",
+        ["AdminApi:AcceptDatabase:Host"] = host ?? Host,
+        ["AdminApi:AcceptDatabase:Port"] = (port ?? 5432).ToString(),
+        ["AdminApi:AcceptDatabase:Name"] = _name,
+        ["AdminApi:AcceptDatabase:Username"] = "agw_invite",
+        ["AdminApi:AcceptDatabase:PasswordFile"] = InvitePasswordFile,
+        ["AdminApi:AcceptDatabase:SslMode"] = "Disable",
+        ["AdminApi:RateLimiting:AcceptPermitLimit"] = "100000", // os testes funcionais não são limitados
+        ["AdminApi:RateLimiting:AcceptGlobalPermitLimit"] = "100000",
         ["AdminApi:Cpf:EncryptionKeysDirectory"] = Path.Combine(_dir, "cpf"),
         ["AdminApi:Cpf:ActiveKeyId"] = "k1",
         ["AdminApi:RateLimiting:ReadPermitLimit"] = "100000", // os testes funcionais não são limitados; os testes de limite usam valores baixos

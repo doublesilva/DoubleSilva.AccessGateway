@@ -477,7 +477,7 @@ public class AdminApiUpdateTests(CreateFixture f) : IClassFixture<CreateFixture>
             return Task.FromResult((IdentityResult<IdentityView>)failed.Invoke(null, [ApplicationError.StorageFailure, StorageOutcome.Unknown])!);
         }
 
-        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null) => throw new NotSupportedException();
+        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null) => throw new NotSupportedException();
 
         public Task<IdentityResult<IdentityView>> GetAsync(Guid personId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 

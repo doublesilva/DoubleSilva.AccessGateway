@@ -98,7 +98,7 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_admin_audit_error_code", "error_code IS NULL OR error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
 
-                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation')");
+                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation')");
 
                             t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                         });
@@ -292,6 +292,10 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("consumed_at");
 
+                    b.Property<Guid?>("ConsumedPersonId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("consumed_person_id");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
@@ -331,6 +335,10 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                     b.HasKey("InvitationId")
                         .HasName("pk_invitations");
+
+                    b.HasIndex("ConsumedPersonId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_invitations_consumed_person");
 
                     b.HasIndex("TokenHash")
                         .IsUnique()
@@ -516,6 +524,15 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_identities_username_reservation");
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.InvitationRecord", b =>
+                {
+                    b.HasOne("AccessGateway.Identity.Persistence.IdentityRecord", null)
+                        .WithMany()
+                        .HasForeignKey("ConsumedPersonId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_invitations_consumed_person");
                 });
 
             modelBuilder.Entity("AccessGateway.Identity.Persistence.ProvisioningOperationRecord", b =>

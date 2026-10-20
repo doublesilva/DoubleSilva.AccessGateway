@@ -404,7 +404,7 @@ public class AdminApiRateLimitTests(CreateFixture f) : IClassFixture<CreateFixtu
             return Task.FromResult((IdentityResult<IdentityView>)failed.Invoke(null, [ApplicationError.NotFound, StorageOutcome.NotApplicable])!);
         }
 
-        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null) => Fail();
+        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null) => Fail();
 
         public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => Fail();
 

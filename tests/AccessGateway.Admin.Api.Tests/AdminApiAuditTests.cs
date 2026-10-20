@@ -471,7 +471,7 @@ public class AdminApiAuditTests(CreateFixture f) : IClassFixture<CreateFixture>
             return Task.FromResult((IdentityResult<IdentityView>)failed.Invoke(null, [ApplicationError.StorageFailure, StorageOutcome.Unknown])!);
         }
 
-        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null) => Unknown();
+        public Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null) => Unknown();
 
         public Task<IdentityResult<IdentityView>> UpdateProfileAsync(UpdateProfileCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null) => Unknown();
 

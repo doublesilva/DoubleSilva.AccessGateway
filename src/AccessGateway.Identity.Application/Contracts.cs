@@ -34,6 +34,9 @@ public enum ApplicationError
 
     /// <summary>A chave de idempotência já foi usada com requisição DIFERENTE (nada foi gravado).</summary>
     IdempotencyKeyConflict,
+
+    /// <summary>O convite informado não está ativo (ou o e-mail não é o dele): nada foi gravado e o convite não foi consumido.</summary>
+    InvitationUnavailable,
 }
 
 /// <summary>O que se sabe sobre o efeito de uma operação que falhou por armazenamento.</summary>
@@ -153,7 +156,7 @@ public sealed record UpdateProfileCommand(Guid PersonId, long ExpectedVersion, s
 /// </summary>
 public interface IIdentityService
 {
-    Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null);
+    Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null);
 
     Task<IdentityResult<IdentityView>> GetAsync(Guid personId, CancellationToken cancellationToken = default);
 

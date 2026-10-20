@@ -13,6 +13,9 @@ public enum AdminAuditOperation
 
     /// <summary>T09.7.1 — emissão de convite administrativo.</summary>
     CreateInvitation,
+
+    /// <summary>T09.7.2 — aceitação de convite (evento de SISTEMA: origem explícita, sem ator administrativo).</summary>
+    AcceptInvitation,
 }
 
 /// <summary>

@@ -199,11 +199,12 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
     public void Toda_rota_administrativa_exige_a_politica_e_o_unico_anonimo_e_a_saude()
     {
         var endpoints = f.Factory.Services.GetServices<EndpointDataSource>().SelectMany(e => e.Endpoints).OfType<RouteEndpoint>().ToList();
-        var api = endpoints.Where(e => e.RoutePattern.RawText!.StartsWith("/api", StringComparison.Ordinal)).ToList();
+        var api = endpoints.Where(e => e.RoutePattern.RawText!.StartsWith("/api", StringComparison.Ordinal) && e.RoutePattern.RawText != "/api/invitations/accept").ToList();
+        Assert.NotNull(endpoints.Single(e => e.RoutePattern.RawText == "/api/invitations/accept").Metadata.GetMetadata<PublicRateLimitedMarker>()); // público, mas limitado por origem e no total
         Assert.NotEmpty(api);
         Assert.All(api, e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == AdminApiPolicies.Admin));
         var anonymous = endpoints.Where(e => e.Metadata.GetMetadata<IAllowAnonymous>() is not null).Select(e => e.RoutePattern.RawText!).Order().ToArray();
-        Assert.Equal(["/health", "/health/ready"], anonymous);
+        Assert.Equal(["/api/invitations/accept", "/health", "/health/ready"], anonymous); // o único endpoint /api anônimo é a aceitação pública de convites
     }
 
     // ---------- saúde, erros, CORS ----------

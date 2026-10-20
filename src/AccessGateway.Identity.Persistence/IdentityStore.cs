@@ -75,6 +75,9 @@ public enum StoreError
 
     /// <summary>A chave de idempotência já foi usada com requisição DIFERENTE: nada foi gravado.</summary>
     IdempotencyKeyConflict,
+
+    /// <summary>O convite não está ativo (inexistente, expirado, revogado, consumido) ou o e-mail não é o dele: nada foi gravado.</summary>
+    InvitationUnavailable,
 }
 
 public sealed class StoreResult<T>
@@ -138,7 +141,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
     private IdentityDbContext NewContext() => IdentityDatabase.CreateContext(dataSource);
 
     /// <summary>Cria a identidade (e a reserva permanente do username) numa única transação. O status inicial é o do domínio (Pendente).</summary>
-    public async Task<StoreResult<StoredIdentity>> AddAsync(HumanIdentity identity, ProtectedCpf cpf, CancellationToken cancellationToken = default, ProvisioningIntent? intent = null, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null)
+    public async Task<StoreResult<StoredIdentity>> AddAsync(HumanIdentity identity, ProtectedCpf cpf, CancellationToken cancellationToken = default, ProvisioningIntent? intent = null, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(cpf);
@@ -157,14 +160,14 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
             CpfHmac = cpf.Hmac.ToArray(),
         };
         db.Identities.Add(record);
-        return await SaveWithIntentAsync(db, record, intent, cancellationToken, audit, idempotency);
+        return await SaveWithIntentAsync(db, record, intent, cancellationToken, audit, idempotency, invitation);
     }
 
     /// <summary>
     /// Grava a mudança e, se houver, a intenção de provisionamento NA MESMA transação PostgreSQL: ou as duas são confirmadas, ou nenhuma.
     /// Qualquer falha (inclusive exceção ao registrar a intenção) desfaz a mudança de identidade.
     /// </summary>
-    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null)
+    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null)
     {
         var changed = db.ChangeTracker.HasChanges(); // edição sem diferença não gera UPDATE (nem nova versão): então também não gera intenção
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -179,6 +182,17 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
                 {
                     await tx.RollbackAsync(ct);
                     return StoreResult<StoredIdentity>.Fail(found.Status == IdempotencyStatus.SameRequest ? StoreError.IdempotencyReplay : StoreError.IdempotencyKeyConflict);
+                }
+            }
+
+            if (invitation is not null)
+            {
+                // T09.7.2: consome o convite (exclusão mútua pelo UPDATE) ANTES de gravar a identidade, na MESMA transação. Convite inativo, já consumido ou com e-mail diferente
+                // do da identidade ⇒ nada é gravado e o convite permanece como estava.
+                if (!await InvitationAcceptanceReader.ConsumeAsync((NpgsqlTransaction)tx.GetDbTransaction(), invitation.TokenHash, record.Email, record.Id, ct))
+                {
+                    await tx.RollbackAsync(ct);
+                    return StoreResult<StoredIdentity>.Fail(StoreError.InvitationUnavailable);
                 }
             }
 

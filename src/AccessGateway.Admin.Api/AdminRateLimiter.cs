@@ -9,10 +9,19 @@ public enum AdminRatePolicy
 {
     AdminRead,
     AdminWrite,
+
+    /// <summary>Aceitação pública de convites: por origem (IP).</summary>
+    PublicAccept,
+
+    /// <summary>Aceitação pública de convites: total de todas as origens.</summary>
+    PublicAcceptGlobal,
 }
 
 /// <summary>Marca um endpoint como administrativo e limitado; a política (leitura/escrita) é derivada do método HTTP.</summary>
 public sealed class AdminRateLimitedMarker;
+
+/// <summary>Marca o endpoint PÚBLICO (anônimo) de aceitação: limitado por origem e no total, nunca pelo token nem por dados do cadastro.</summary>
+public sealed class PublicRateLimitedMarker;
 
 /// <summary>Resultado de uma tentativa de admissão.</summary>
 public readonly record struct RateDecision(bool Allowed, int RetryAfterSeconds, bool CapacityExceeded, string PartitionTag);
@@ -39,17 +48,21 @@ public sealed class AdminRateLimiter
     private readonly TimeProvider _clock;
     private readonly int _readLimit;
     private readonly int _writeLimit;
+    private readonly int _acceptLimit;
+    private readonly int _acceptGlobalLimit;
     private readonly TimeSpan _window;
     private readonly int _maxPartitions;
     private readonly Dictionary<string, Window> _windows = [];
     private readonly object _gate = new();
     private DateTimeOffset _lastPurge;
 
-    public AdminRateLimiter(TimeProvider clock, int readLimit, int writeLimit, TimeSpan window, int maxPartitions)
+    public AdminRateLimiter(TimeProvider clock, int readLimit, int writeLimit, TimeSpan window, int maxPartitions, int acceptLimit = 10, int acceptGlobalLimit = 60)
     {
         _clock = clock;
         _readLimit = readLimit;
         _writeLimit = writeLimit;
+        _acceptLimit = acceptLimit;
+        _acceptGlobalLimit = acceptGlobalLimit;
         _window = window;
         _maxPartitions = maxPartitions;
         _lastPurge = clock.GetUtcNow();
@@ -72,8 +85,8 @@ public sealed class AdminRateLimiter
     {
         var key = PartitionKey(issuer, subject);
         var tag = key[..8]; // prefixo curto só para correlacionar logs; nunca a chave completa
-        var limit = policy == AdminRatePolicy.AdminRead ? _readLimit : _writeLimit;
-        var composite = (policy == AdminRatePolicy.AdminRead ? "R:" : "W:") + key;
+        var limit = policy switch { AdminRatePolicy.AdminRead => _readLimit, AdminRatePolicy.AdminWrite => _writeLimit, AdminRatePolicy.PublicAccept => _acceptLimit, _ => _acceptGlobalLimit };
+        var composite = policy switch { AdminRatePolicy.AdminRead => "R:", AdminRatePolicy.AdminWrite => "W:", AdminRatePolicy.PublicAccept => "A:", _ => "G:" } + key;
         lock (_gate)
         {
             var now = _clock.GetUtcNow();

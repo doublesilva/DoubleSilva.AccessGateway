@@ -23,7 +23,7 @@ public class AdminApiIdempotencyTests(CreateFixture f) : IClassFixture<CreateFix
     {
         public int CreateCalls;
 
-        public async Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null)
+        public async Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null)
         {
             Interlocked.Increment(ref CreateCalls);
             if (mode == Mode.UnknownOnly) return Unknown();

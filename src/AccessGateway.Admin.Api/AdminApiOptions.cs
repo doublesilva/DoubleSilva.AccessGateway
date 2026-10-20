@@ -13,6 +13,12 @@ public sealed class AdminApiOptions
     /// <summary>Papel do banco do caminho de ESCRITA (POST): lê/grava identidades e registra intenções; nunca usado pelos GET.</summary>
     public const string WriteDatabaseRole = "agw_api";
 
+    /// <summary>Papel do banco da aceitação PÚBLICA de convites (T09.7.2): lê o convite pelo hash, consome-o e cria a identidade; nada mais.</summary>
+    public const string AcceptDatabaseRole = "agw_invite";
+
+    /// <summary>Conexão da aceitação pública (agw_invite), com arquivo de senha PRÓPRIO.</summary>
+    public DatabaseOptions AcceptDatabase { get; set; } = new();
+
     public TokenOptions Authentication { get; set; } = new();
 
     public PolicyOptions Authorization { get; set; } = new();
@@ -67,6 +73,12 @@ public sealed class AdminApiOptions
 
         /// <summary>Máximo de partições (administradores × política) mantidas em memória (10–100 000). Padrão 1000.</summary>
         public int MaxPartitions { get; set; } = 1000;
+
+        /// <summary>Tentativas de aceitação de convite por origem (IP) por janela (1–100 000). Padrão 10/min.</summary>
+        public int AcceptPermitLimit { get; set; } = 10;
+
+        /// <summary>Tentativas de aceitação de convite no TOTAL (todas as origens) por janela (1–100 000). Padrão 60/min.</summary>
+        public int AcceptGlobalPermitLimit { get; set; } = 60;
     }
 
     public sealed class TokenOptions
@@ -148,6 +160,10 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
 
         Db("Database", o.Database, AdminApiOptions.RequiredDatabaseRole);
         Db("WriteDatabase", o.WriteDatabase, AdminApiOptions.WriteDatabaseRole);
+        Db("AcceptDatabase", o.AcceptDatabase, AdminApiOptions.AcceptDatabaseRole);
+        if (!string.IsNullOrWhiteSpace(o.AcceptDatabase.PasswordFile) && (string.Equals(Path.GetFullPath(o.AcceptDatabase.PasswordFile), Path.GetFullPath(string.IsNullOrWhiteSpace(o.Database.PasswordFile) ? "." : o.Database.PasswordFile), StringComparison.Ordinal)
+            || string.Equals(Path.GetFullPath(o.AcceptDatabase.PasswordFile), Path.GetFullPath(string.IsNullOrWhiteSpace(o.WriteDatabase.PasswordFile) ? "." : o.WriteDatabase.PasswordFile), StringComparison.Ordinal)))
+            errors.Add("AcceptDatabase deve usar arquivo de senha próprio");
         if (!string.IsNullOrWhiteSpace(o.Database.PasswordFile) && string.Equals(Path.GetFullPath(o.Database.PasswordFile), Path.GetFullPath(string.IsNullOrWhiteSpace(o.WriteDatabase.PasswordFile) ? "." : o.WriteDatabase.PasswordFile), StringComparison.Ordinal))
             errors.Add("Database e WriteDatabase devem usar arquivos de senha distintos");
 
@@ -165,6 +181,8 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
         if (rl.WritePermitLimit is < 1 or > 100_000) errors.Add("RateLimiting:WritePermitLimit fora de 1–100000");
         if (rl.WindowSeconds is < 1 or > 3600) errors.Add("RateLimiting:WindowSeconds fora de 1–3600");
         if (rl.MaxPartitions is < 10 or > 100_000) errors.Add("RateLimiting:MaxPartitions fora de 10–100000");
+        if (rl.AcceptPermitLimit is < 1 or > 100_000) errors.Add("RateLimiting:AcceptPermitLimit fora de 1–100000");
+        if (rl.AcceptGlobalPermitLimit is < 1 or > 100_000) errors.Add("RateLimiting:AcceptGlobalPermitLimit fora de 1–100000");
 
         var c = o.Cpf; // chaves de CPF: SOMENTE para o caminho de escrita
         if (string.IsNullOrWhiteSpace(c.EncryptionKeysDirectory) || !Directory.Exists(c.EncryptionKeysDirectory)) errors.Add("Cpf:EncryptionKeysDirectory ausente ou inexistente");

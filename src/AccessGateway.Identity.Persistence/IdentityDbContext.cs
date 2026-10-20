@@ -63,6 +63,8 @@ internal sealed class InvitationRecord
     public DateTimeOffset? ConsumedAt { get; set; }
 
     public DateTimeOffset? RevokedAt { get; set; }
+
+    public Guid? ConsumedPersonId { get; set; }
 }
 
 /// <summary>Resultado confirmado de um cadastro idempotente (T09.6.11). Só valores não reversíveis; nenhum dado pessoal.</summary>
@@ -200,7 +202,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             // Sem chave estrangeira: o evento de uma tentativa pode se referir a identidade inexistente, e a auditoria não pode depender da linha auditada.
             e.ToTable("admin_audit_events", t =>
             {
-                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation')");
+                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation')");
                 t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                 t.HasCheckConstraint("ck_admin_audit_confirmed", "(result = 'Succeeded') = confirmed_change"); // Succeeded só junto da alteração confirmada; tentativas nunca
                 t.HasCheckConstraint("ck_admin_audit_actor", "actor_issuer ~ '^[\x21-\x7E]+$' AND actor_subject ~ '^[\x21-\x7E]+$' AND correlation_id ~ '^[\x21-\x7E]+$'");
@@ -266,6 +268,9 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.Property(x => x.ExpiresAt).HasColumnName("expires_at");
             e.Property(x => x.ConsumedAt).HasColumnName("consumed_at");
             e.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+            e.Property(x => x.ConsumedPersonId).HasColumnName("consumed_person_id");
+            e.HasIndex(x => x.ConsumedPersonId).IsUnique().HasDatabaseName("ux_invitations_consumed_person");
+            e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.ConsumedPersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_invitations_consumed_person");
             e.HasIndex(x => x.TokenHash).IsUnique().HasDatabaseName("ux_invitations_token_hash");
             e.HasIndex(x => new { x.Email, x.CreatedAt }).HasDatabaseName("ix_invitations_email_created");
             e.HasIndex(x => new { x.CreatedAt, x.InvitationId }).HasDatabaseName("ix_invitations_created");

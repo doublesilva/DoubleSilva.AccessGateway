@@ -56,6 +56,15 @@ namespace AccessGateway.Admin.Api
 
     public sealed record InvitationListResponse(IReadOnlyList<InvitationResponse> Items, int Page, int PageSize, long TotalCount, int TotalPages);
 
+    /// <summary>Resposta da aceitação: sem CPF, HMAC, cifra, e-mail ou token.</summary>
+    public sealed record InvitationAcceptedResponse(Guid PersonId, string Username, string Status, string DirectoryProvisioning, string NextStep, string Message);
+
+    /// <summary>Serviço de identidade da aceitação pública: conexão própria (papel agw_invite), distinta da API administrativa.</summary>
+    public sealed class AcceptIdentity(IIdentityService service)
+    {
+        public IIdentityService Service { get; } = service;
+    }
+
     /// <summary>Entrada do cadastro. Todas as validações e normalizações são do domínio (nenhuma regra aqui).</summary>
     public sealed record CreateUserRequest(string? FullName, string? Username, string? Email, string? Cpf, string? Phone)
     {
@@ -148,7 +157,7 @@ namespace AccessGateway.Admin.Api
 
             builder.Services.AddSingleton<IValidateOptions<AdminApiOptions>, AdminApiOptionsValidator>();
             builder.Services.TryAddSingleton(TimeProvider.System);
-            builder.Services.AddSingleton(sp => { var r = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.RateLimiting; return new AdminRateLimiter(sp.GetRequiredService<TimeProvider>(), r.ReadPermitLimit, r.WritePermitLimit, TimeSpan.FromSeconds(r.WindowSeconds), r.MaxPartitions); });
+            builder.Services.AddSingleton(sp => { var r = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.RateLimiting; return new AdminRateLimiter(sp.GetRequiredService<TimeProvider>(), r.ReadPermitLimit, r.WritePermitLimit, TimeSpan.FromSeconds(r.WindowSeconds), r.MaxPartitions, r.AcceptPermitLimit, r.AcceptGlobalPermitLimit); });
             // Falha fechada: a validação roda na partida do host (ValidateOnStart); sem configuração válida o processo não escuta (nada de modo anônimo).
             builder.Services.AddOptions<AdminApiOptions>().Bind(builder.Configuration.GetSection(AdminApiOptions.Section)).ValidateOnStart();
 
@@ -165,6 +174,9 @@ namespace AccessGateway.Admin.Api
             });
             builder.Services.AddSingleton<IIdentityService>(sp => new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")), sp.GetRequiredService<ICpfProtector>()));
             builder.Services.AddSingleton(sp => { var o = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value; return IdempotencyKeyring.Load(o.Idempotency.HmacKeyFile, o.Cpf.RequireRestrictedFileModes, o.Cpf.HmacKeyFile); }); // chave própria da idempotência
+            builder.Services.AddKeyedSingleton("accept", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.AcceptDatabase, "agw-admin-api-accept")); // aceitação pública (agw_invite)
+            builder.Services.AddSingleton(sp => new InvitationAcceptanceReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")));
+            builder.Services.AddSingleton(sp => new AcceptIdentity(new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")), sp.GetRequiredService<ICpfProtector>())));
             builder.Services.AddSingleton(sp => new InvitationStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write"))); // convites: gravação (agw_api)
             builder.Services.AddSingleton<IInvitationReader>(sp => new InvitationReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("read"))); // convites: leitura pela visão sem hash (agw_api_ro)
             builder.Services.AddSingleton(sp => new AdminIdempotencyStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")));
@@ -229,6 +241,27 @@ namespace AccessGateway.Admin.Api
                 : Task.CompletedTask);
             app.UseAuthentication();
             app.UseAuthorization();
+            // T09.7.2 — endpoint PÚBLICO de aceitação: sem JWT, limitado por origem (IP da conexão) e no total. Nunca o token, o CPF, o e-mail ou o corpo entram na partição.
+            app.Use(async (ctx, next) =>
+            {
+                if (ctx.GetEndpoint()?.Metadata.GetMetadata<PublicRateLimitedMarker>() is null) { await next(); return; }
+                var limiter = ctx.RequestServices.GetRequiredService<AdminRateLimiter>();
+                var origin = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+                var policy = AdminRatePolicy.PublicAccept;
+                var decision = limiter.TryAcquire(policy, "origin", origin);
+                if (decision.Allowed)
+                {
+                    policy = AdminRatePolicy.PublicAcceptGlobal;
+                    decision = limiter.TryAcquire(policy, "all", "all");
+                }
+
+                if (decision.Allowed) { await next(); return; }
+                ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("AdminApi.RateLimit")
+                    .LogWarning("rate-limited policy={Policy} partition={Partition} reason={Reason}", policy, decision.PartitionTag, decision.CapacityExceeded ? "capacity" : "limit");
+                ctx.Response.Headers.RetryAfter = decision.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                ctx.Response.Headers.CacheControl = "no-store";
+                await WriteProblem(ctx, StatusCodes.Status429TooManyRequests, "rate-limit-exceeded", "Limite de requisições excedido. Tente novamente mais tarde.");
+            });
 
             // T09.6.10 — limite de frequência DEPOIS de autenticação e autorização: só requisições já autenticadas como gateway-admin chegam aqui (401/403 não consomem cota).
             // A partição usa exclusivamente iss+sub do JWT validado. Bloqueada, a requisição NÃO chega ao endpoint (nenhum serviço, PostgreSQL, auditoria ou LDAP).
@@ -742,6 +775,115 @@ namespace AccessGateway.Admin.Api
                     listed.Items.Select(i => new InvitationResponse(i.InvitationId, i.Email, i.Status.ToString(), i.CreatedAt, i.ExpiresAt, i.ConsumedAt, i.RevokedAt, i.InviterIssuer, i.InviterSubject)).ToArray(),
                     page, pageSize, listed.TotalCount, totalPages));
             });
+            // T09.7.2 — aceitação PÚBLICA de convite (anônima): consome o convite e cria a identidade na mesma transação. E-mail só do convite.
+            app.MapPost("/api/invitations/accept", async (HttpContext http, AcceptIdentity accept, InvitationAcceptanceReader reader, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                http.Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
+                http.Response.Headers.Pragma = "no-cache";
+                IResult InvalidInvitation() => Problem(400, "invalid-invitation", "Convite inválido ou indisponível."); // uniforme: inexistente, malformado, expirado, revogado, consumido
+                string? token = null, username = null, fullName = null, cpf = null, phone = null;
+                try
+                {
+                    http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = 4 * 1024;
+                    using var doc = await System.Text.Json.JsonDocument.ParseAsync(http.Request.Body, cancellationToken: ct);
+                    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                    foreach (var p in doc.RootElement.EnumerateObject())
+                    {
+                        string? Str() => p.Value.ValueKind switch { System.Text.Json.JsonValueKind.String => p.Value.GetString(), System.Text.Json.JsonValueKind.Null => null, _ => "\u0000" };
+                        switch (p.Name)
+                        {
+                            case "token": token = Str(); break;
+                            case "username": username = Str(); break;
+                            case "fullName": fullName = Str(); break;
+                            case "cpf": cpf = Str(); break;
+                            case "phone": phone = Str(); break;
+                            default: return Problem(400, "forbidden-field", "Campo não permitido neste endpoint."); // email, status, roles, groups, password… (sem eco do nome)
+                        }
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                }
+
+                // formato do token: agwi_ + 43 caracteres base64url (256 bits); qualquer outra coisa é "convite inválido", como um token inexistente
+                if (token is null || token.Length != 48 || !Regex.IsMatch(token, "^agwi_[A-Za-z0-9_-]{43}$", RegexOptions.CultureInvariant)) return InvalidInvitation();
+                byte[] raw;
+                try
+                {
+                    raw = Convert.FromBase64String(token[5..].Replace('-', '+').Replace('_', '/') + "=");
+                }
+                catch (FormatException)
+                {
+                    return InvalidInvitation();
+                }
+
+                if (raw.Length != 32) return InvalidInvitation();
+                var hash = System.Security.Cryptography.SHA256.HashData(raw);
+                ActiveInvitation? invitation;
+                try
+                {
+                    invitation = await reader.FindActiveAsync(hash, ct);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    lf.CreateLogger("AdminApi").LogInformation("invitation-accept result=StorageFailure");
+                    return Problem(503, "unavailable", "Serviço temporariamente indisponível. O convite não foi consumido.");
+                }
+
+                if (invitation is null)
+                {
+                    lf.CreateLogger("AdminApi").LogInformation("invitation-accept result=Invalid");
+                    return InvalidInvitation();
+                }
+
+                // evento de SISTEMA: origem explícita (aceitação de convite), vinculada ao convite; nunca atribuído ao administrador que o emitiu
+                var entry = AdminAuditEntry.TryCreate("system:invitation-acceptance", invitation.InvitationId.ToString("D"), AdminAuditOperation.AcceptInvitation, http.TraceIdentifier);
+                if (entry is null) return Problem(503, "unavailable", "Serviço temporariamente indisponível. O convite não foi consumido.");
+                var result = await accept.Service.CreateAsync(new CreateIdentityCommand(fullName, username, invitation.Email, cpf, phone), ct, entry, null, new InvitationConsumption(hash));
+                lf.CreateLogger("AdminApi").LogInformation("invitation-accept result={Result} outcome={Outcome}", result.Succeeded ? "Accepted" : result.Error, result.Outcome); // sem token, CPF, e-mail ou username
+                if (result.Error == ApplicationError.Conflict)
+                {
+                    // corrida: se o convite foi consumido enquanto esta requisição validava, o e-mail "em uso" é a identidade criada pela outra requisição, não um conflito do convidado
+                    try
+                    {
+                        if (await reader.FindActiveAsync(hash, ct) is null) return InvalidInvitation();
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        return Problem(503, "unavailable", "Serviço temporariamente indisponível.");
+                    }
+                }
+
+                if (result.Succeeded)
+                {
+                    var v = result.Value;
+                    return Results.Json(new InvitationAcceptedResponse(v.PersonId, v.Username, v.Status.ToString(), "Pending", "PasswordSetupPending",
+                        "Cadastro recebido. O provisionamento no diretório está aguardando processamento e a definição de senha depende de uma etapa posterior do fluxo: a conta ainda NÃO pode ser usada para autenticar."), statusCode: 201);
+                }
+
+                return result.Error switch
+                {
+                    ApplicationError.Validation => Results.Json(new ProblemDetails
+                    {
+                        Status = 400, Title = "Dados inválidos.", Type = "urn:accessgateway:problem:validation",
+                        Extensions = { ["errors"] = result.ValidationErrors.Where(x => x.Field != IdentityField.Email).Select(x => new { field = x.Field.ToString(), code = x.Code.ToString() }).ToArray() },
+                    }, statusCode: 400, contentType: "application/problem+json"),
+                    // só o username informa disponibilidade; CPF/e-mail em uso NÃO são revelados (um convidado não pode sondar quem já está cadastrado)
+                    ApplicationError.Conflict when result.ConflictFields.All(x => x == IdentityField.Username) => Problem(409, "username-unavailable", "Este username não está disponível. Escolha outro; o convite continua válido."),
+                    ApplicationError.Conflict => Problem(409, "registration-conflict", "Não foi possível concluir o cadastro com os dados informados. O convite não foi consumido; revise os dados ou procure o administrador."),
+                    ApplicationError.InvitationUnavailable => InvalidInvitation(),
+                    ApplicationError.CryptoFailure => Problem(503, "crypto-unavailable", "Proteção de dados indisponível. Nada foi gravado e o convite não foi consumido."),
+                    ApplicationError.StorageFailure when result.Outcome == StorageOutcome.NotApplied => Problem(503, "unavailable", "Serviço temporariamente indisponível. Nada foi gravado e o convite não foi consumido."),
+                    ApplicationError.StorageFailure => Results.Json(new ProblemDetails
+                    {
+                        Status = 503, Title = "Resultado do cadastro desconhecido.", Type = "urn:accessgateway:problem:outcome-unknown",
+                        Detail = "O cadastro pode ou não ter sido concluído. Não repita às cegas: se uma nova tentativa informar convite inválido, o cadastro pode já ter sido concluído; procure o administrador para conferir.",
+                        Extensions = { ["outcome"] = "unknown" },
+                    }, statusCode: 503, contentType: "application/problem+json"),
+                    _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
+                };
+            }).AllowAnonymous().WithMetadata(new PublicRateLimitedMarker());
             return app;
         }
 

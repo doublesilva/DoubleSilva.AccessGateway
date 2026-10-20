@@ -36,7 +36,7 @@ public sealed class IdentityService : IIdentityService
         _newId = idGenerator ?? Guid.CreateVersion7;
     }
 
-    public async Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null)
+    public async Task<IdentityResult<IdentityView>> CreateAsync(CreateIdentityCommand command, CancellationToken cancellationToken = default, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         var personId = _newId(); // definitivo, ANTES de cifrar: entra como dado autenticado da cifra
@@ -79,7 +79,7 @@ public sealed class IdentityService : IIdentityService
 
         try
         {
-            var added = await _store.AddAsync(identity, cpf, cancellationToken, ProvisioningIds.Intent(ProvisioningKind.CreateUser, personId, 1), audit, idempotency);
+            var added = await _store.AddAsync(identity, cpf, cancellationToken, ProvisioningIds.Intent(ProvisioningKind.CreateUser, personId, 1), audit, idempotency, invitation);
             var mapped = Map(added);
             return idempotency is not null && mapped.Error == ApplicationError.Conflict ? await ResolveIdempotencyAsync(idempotency, mapped, cancellationToken) : mapped;
         }
@@ -288,6 +288,7 @@ public sealed class IdentityService : IIdentityService
             StoreError.InvalidTransition => IdentityResult<IdentityView>.Failed(ApplicationError.InvalidTransition),
             StoreError.IdempotencyReplay => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotentReplay),
             StoreError.IdempotencyKeyConflict => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotencyKeyConflict),
+            StoreError.InvitationUnavailable => IdentityResult<IdentityView>.Failed(ApplicationError.InvitationUnavailable),
             StoreError.ProvisioningConflict => IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.NotApplied), // transação desfeita inteira
             _ => IdentityResult<IdentityView>.Failed(ApplicationError.StorageFailure, StorageOutcome.Unknown),
         };

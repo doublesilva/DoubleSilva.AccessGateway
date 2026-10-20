@@ -39,7 +39,7 @@ public class InvitationTests
     public async Task A_tabela_guarda_so_o_hash_e_recusa_dados_fora_do_contrato()
     {
         await using var db = await TestDatabase.CreateAsync();
-        Assert.Equal(["invitation_id", "email", "token_hash", "inviter_issuer", "inviter_subject", "created_at", "expires_at", "consumed_at", "revoked_at"],
+        Assert.Equal(["invitation_id", "email", "token_hash", "inviter_issuer", "inviter_subject", "created_at", "expires_at", "consumed_at", "revoked_at", "consumed_person_id"],
             await Names(db, "SELECT column_name FROM information_schema.columns WHERE table_schema='identity' AND table_name='invitations' ORDER BY ordinal_position"));
         const string ok = "INSERT INTO identity.invitations (invitation_id, email, token_hash, inviter_issuer, inviter_subject, created_at, expires_at) VALUES (gen_random_uuid(), '{0}', decode('{1}', 'hex'), 'https://i', 's', now(), now() + interval '1 hour')";
         var h = Convert.ToHexString(Hash());

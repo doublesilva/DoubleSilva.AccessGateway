@@ -89,3 +89,22 @@ GRANT INSERT, SELECT ON identity.admin_idempotency_keys TO agw_api;
 GRANT INSERT ON identity.invitations TO agw_api;
 GRANT SELECT (invitation_id, email, inviter_issuer, inviter_subject, created_at, expires_at, consumed_at, revoked_at) ON identity.invitations TO agw_api;
 GRANT SELECT ON identity.invitations_for_admin_read TO agw_api_ro;
+
+-- ===== T09.7.2 — aceitação pública de convites =====
+-- agw_invite: usado SOMENTE pelo caminho público de aceitação. Pode: ler o convite pelo hash (único papel com SELECT de token_hash), consumi-lo (UPDATE só de consumed_at e
+-- consumed_person_id) e criar a identidade (mesmos INSERT/SELECT necessários ao cadastro: identidades, reserva de username, outbox, auditoria). Não pode: ler/alterar identidades
+-- existentes além do bloqueio de linha do cadastro (UPDATE só de updated_at), alterar/apagar convites ou auditoria, ler idempotência, ler visões de consulta, nem DDL.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'agw_invite') THEN CREATE ROLE agw_invite NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT; END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO agw_invite', current_database());
+END $$;
+GRANT USAGE ON SCHEMA identity TO agw_invite;
+GRANT INSERT, SELECT ON identity.identities TO agw_invite;
+GRANT UPDATE (updated_at) ON identity.identities TO agw_invite; -- somente o bloqueio de linha (FOR NO KEY UPDATE) que a outbox usa ao registrar a operação
+GRANT INSERT, SELECT ON identity.username_reservations TO agw_invite;
+GRANT INSERT, SELECT ON identity.provisioning_operations TO agw_invite;
+GRANT USAGE ON SEQUENCE identity.provisioning_operations_sequence_seq TO agw_invite;
+GRANT INSERT ON identity.admin_audit_events TO agw_invite;
+GRANT SELECT (invitation_id, email, token_hash, created_at, expires_at, consumed_at, revoked_at, consumed_person_id) ON identity.invitations TO agw_invite;
+GRANT UPDATE (consumed_at, consumed_person_id) ON identity.invitations TO agw_invite;
