@@ -237,9 +237,10 @@ public sealed class LldapDirectoryWriter(ILldapDirectory directory) : IDirectory
             catch (LldapException e)
             {
                 if (wrote) return Result(DirectoryWriteStatus.Partial, "PartialWrite");
+                if (e.Kind is LldapErrorKind.InvalidCredentials or LldapErrorKind.PermissionDenied) return Result(DirectoryWriteStatus.NotExecuted, "DirectoryAuth"); // configuracao da conta tecnica: nada escrito, tentativa futura
                 return e.Kind is LldapErrorKind.Unavailable or LldapErrorKind.Timeout
                     ? Result(DirectoryWriteStatus.NotExecuted, e.Kind.ToString())
-                    : Result(DirectoryWriteStatus.Conflict, "DirectoryRejected"); // recusa definitiva do servidor (esquema, permissão): nada foi escrito
+                    : Result(DirectoryWriteStatus.Conflict, "DirectoryRejected"); // recusa definitiva do servidor (esquema): nada foi escrito
             }
             catch (OperationCanceledException)
             {
@@ -256,6 +257,8 @@ public sealed class LldapDirectoryWriter(ILldapDirectory directory) : IDirectory
 
     private static DirectoryWriteResult ReadFailure(Exception e) => e switch
     {
+        // credencial/permissão da conta técnica é problema de CONFIGURAÇÃO, não do pedido: nada foi escrito e a operação NÃO pode virar falha definitiva (T09.5.17)
+        LldapException { Kind: LldapErrorKind.InvalidCredentials or LldapErrorKind.PermissionDenied } => Result(DirectoryWriteStatus.NotExecuted, "DirectoryAuth"),
         LldapException { Kind: LldapErrorKind.Unavailable or LldapErrorKind.Timeout } => Result(DirectoryWriteStatus.NotExecuted, "DirectoryUnavailable"), // leitura: nada foi escrito
         OperationCanceledException => Result(DirectoryWriteStatus.NotExecuted, "Cancelled"),
         _ => Result(DirectoryWriteStatus.Conflict, "DirectoryRejected"),

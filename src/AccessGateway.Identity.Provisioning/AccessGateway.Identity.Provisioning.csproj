@@ -18,6 +18,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="AccessGateway.Identity.Application.Tests" />
     <InternalsVisibleTo Include="AccessGateway.Identity.Lldap.Tests" />
+    <InternalsVisibleTo Include="AccessGateway.Identity.Worker.Tests" />
   </ItemGroup>
 
 </Project>

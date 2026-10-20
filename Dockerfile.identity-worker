@@ -1,0 +1,16 @@
+# T09.5.17 — Imagem do worker de provisionamento de identidades. NÃO usada em produção ainda.
+# Sem porta (sem EXPOSE), usuário não privilegiado, sem CPF: a imagem contém só o executável, o provisionamento, a persistência, o domínio e a biblioteca do LLDAP.
+# Contexto de build: raiz do repositório (ou uma cópia só com src/). Saúde sem HTTP: `--healthcheck` lê /run/agw-worker/health.json (monte um tmpfs ali).
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY src ./src
+RUN dotnet publish src/AccessGateway.Identity.Worker -c Release -o /out --nologo -v q
+
+FROM mcr.microsoft.com/dotnet/runtime:10.0
+WORKDIR /app
+COPY --from=build /out/ ./
+ENV Provisioning__HealthFile=/run/agw-worker/health.json DOTNET_EnableDiagnostics=0
+# $APP_UID é o usuário "app" (não root) já definido pela imagem base
+USER $APP_UID
+ENTRYPOINT ["dotnet", "AccessGateway.Identity.Worker.dll"]
+HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 CMD ["dotnet", "AccessGateway.Identity.Worker.dll", "--healthcheck"]

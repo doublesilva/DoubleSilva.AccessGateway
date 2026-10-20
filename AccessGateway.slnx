@@ -15,6 +15,7 @@
     <Project Path="tests/AccessGateway.Identity.Persistence.Tests/AccessGateway.Identity.Persistence.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.Lldap.Tests/AccessGateway.Identity.Lldap.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.WorkerComposition.Tests/AccessGateway.Identity.WorkerComposition.Tests.csproj" />
+    <Project Path="tests/AccessGateway.Identity.Worker.Tests/AccessGateway.Identity.Worker.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.Protection.Tests/AccessGateway.Identity.Protection.Tests.csproj" />
     <Project Path="tests/AccessGateway.Lldap.Tests/AccessGateway.Lldap.Tests.csproj" />
     <Project Path="tests/AccessGateway.Users.Tests/AccessGateway.Users.Tests.csproj" />
