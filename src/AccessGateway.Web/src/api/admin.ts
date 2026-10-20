@@ -24,7 +24,20 @@ export type Provisioning = {
   lastSucceededIdentityVersion: number | null;
 };
 
-export type Session = { name: string | null; username: string | null; email: string | null; csrfToken: string };
+export type Session = { name: string | null; username: string | null; email: string | null; csrfToken: string; publicBaseUrl: string | null };
+
+export type InvitationStatus = 'Pending' | 'Consumed' | 'Expired' | 'Revoked';
+
+export type Invitation = { invitationId: string; email: string; status: InvitationStatus; createdAt: string; expiresAt: string; consumedAt: string | null; revokedAt: string | null };
+
+export type InvitationPage = { items: Invitation[]; page: number; pageSize: number; totalCount: number; totalPages: number };
+
+export type InvitationQuery = { email?: string; status?: InvitationStatus | ''; page: number; pageSize: number };
+
+/** O token só existe nesta resposta (o servidor guarda apenas o hash). Quem a recebe deve mantê-lo somente em memória. */
+export type CreatedInvitation = { invitationId: string; email: string; createdAt: string; expiresAt: string; token: string };
+
+export type RevokeResult = { invitationId: string; changed: boolean; revokedAt: string | null };
 
 export type CreateInput = { username: string; fullName: string; email: string; cpf: string; phone?: string };
 
@@ -43,6 +56,11 @@ export type AdminError =
   | { kind: 'invalid-transition' }
   | { kind: 'activation-not-ready'; pendingSteps: string[] }
   | { kind: 'idempotency-key-conflict' }
+  | { kind: 'invalid-validity' }
+  | { kind: 'invitation-already-pending' }
+  | { kind: 'invitation-limit-reached' }
+  | { kind: 'invitation-expired' }
+  | { kind: 'invitation-consumed' }
   | { kind: 'rate-limited'; retryAfterSeconds: number }
   | { kind: 'outcome-unknown' }
   | { kind: 'unavailable' }
@@ -60,6 +78,9 @@ export interface AdminApi {
   create(input: CreateInput, idempotencyKey: string, csrf: string): Promise<Result<{ user: AdminUser; replayed: boolean }>>;
   update(id: string, input: UpdateInput, csrf: string): Promise<Result<StatusResult>>;
   setStatus(id: string, action: 'activate' | 'disable', expectedVersion: number, csrf: string): Promise<Result<StatusResult>>;
+  listInvitations(q: InvitationQuery, signal?: AbortSignal): Promise<Result<InvitationPage>>;
+  createInvitation(input: { email: string; validityHours: number }, csrf: string): Promise<Result<CreatedInvitation>>;
+  revokeInvitation(id: string, csrf: string): Promise<Result<RevokeResult>>;
 }
 
 const DEFAULT_RETRY = 60;
@@ -88,6 +109,13 @@ function toUser(j: Record<string, unknown>): AdminUser | null {
   return { personId: j.personId, fullName: j.fullName, username: j.username, email: j.email, phone: typeof j.phone === 'string' ? j.phone : null, status, identityVersion: j.identityVersion };
 }
 
+function toInvitation(j: Record<string, unknown>): Invitation | null {
+  const s = j.status;
+  if (typeof j.invitationId !== 'string' || typeof j.email !== 'string' || typeof j.createdAt !== 'string' || typeof j.expiresAt !== 'string') return null;
+  if (s !== 'Pending' && s !== 'Consumed' && s !== 'Expired' && s !== 'Revoked') return null;
+  return { invitationId: j.invitationId, email: j.email, status: s, createdAt: j.createdAt, expiresAt: j.expiresAt, consumedAt: typeof j.consumedAt === 'string' ? j.consumedAt : null, revokedAt: typeof j.revokedAt === 'string' ? j.revokedAt : null };
+}
+
 function failure(res: Response, json: Record<string, unknown>): AdminError {
   const c = code(json);
   switch (res.status) {
@@ -96,6 +124,7 @@ function failure(res: Response, json: Record<string, unknown>): AdminError {
     case 404: return { kind: 'not-found' };
     case 429: return { kind: 'rate-limited', retryAfterSeconds: retryAfter(res) };
     case 400: {
+      if (c === 'invalid-validity') return { kind: 'invalid-validity' };
       const errors = Array.isArray(json.errors) ? (json.errors as { field?: unknown }[]).map((e) => (typeof e.field === 'string' ? e.field : '')).filter(Boolean) : [];
       return { kind: 'validation', fields: [...new Set(errors)] };
     }
@@ -104,6 +133,10 @@ function failure(res: Response, json: Record<string, unknown>): AdminError {
       if (c === 'invalid-transition') return { kind: 'invalid-transition' };
       if (c === 'activation-not-ready') return { kind: 'activation-not-ready', pendingSteps: strings(json.pendingSteps) };
       if (c === 'idempotency-key-conflict') return { kind: 'idempotency-key-conflict' };
+      if (c === 'invitation-already-pending') return { kind: 'invitation-already-pending' };
+      if (c === 'invitation-limit-reached') return { kind: 'invitation-limit-reached' };
+      if (c === 'invitation-expired') return { kind: 'invitation-expired' };
+      if (c === 'invitation-consumed') return { kind: 'invitation-consumed' };
       return { kind: 'conflict', fields: strings(json.fields) };
     case 503: return c === 'outcome-unknown' ? { kind: 'outcome-unknown' } : { kind: 'unavailable' };
     default: return { kind: 'failed' };
@@ -146,7 +179,7 @@ export function createAdminApi(fetchImpl: typeof fetch = (...a) => fetch(...a)):
       const r = await call('GET', '/bff/user', { signal });
       if (r === 'network') return fail({ kind: 'network' });
       if (r.res.status === 200 && typeof r.json.csrfToken === 'string')
-        return { ok: true, data: { name: typeof r.json.name === 'string' ? r.json.name : null, username: typeof r.json.username === 'string' ? r.json.username : null, email: typeof r.json.email === 'string' ? r.json.email : null, csrfToken: r.json.csrfToken } };
+        return { ok: true, data: { name: typeof r.json.name === 'string' ? r.json.name : null, username: typeof r.json.username === 'string' ? r.json.username : null, email: typeof r.json.email === 'string' ? r.json.email : null, csrfToken: r.json.csrfToken, publicBaseUrl: typeof r.json.publicBaseUrl === 'string' ? r.json.publicBaseUrl : null } };
       return fail(r.res.status === 401 ? { kind: 'unauthenticated' } : { kind: 'failed' });
     },
 
@@ -220,6 +253,38 @@ export function createAdminApi(fetchImpl: typeof fetch = (...a) => fetch(...a)):
       if (r === 'network') return fail({ kind: 'network' });
       const user = r.res.status === 200 ? toUser(r.json) : null;
       return user ? { ok: true, data: { user, changed: r.json.changed === true } } : fail(r.res.status === 200 ? { kind: 'failed' } : failure(r.res, r.json));
+    },
+
+    async listInvitations(q, signal) {
+      const p = new URLSearchParams();
+      if (q.email?.trim()) p.set('email', q.email.trim());
+      if (q.status) p.set('status', q.status);
+      p.set('page', String(q.page));
+      p.set('pageSize', String(q.pageSize));
+      const r = await call('GET', `/api/admin/invitations?${p.toString()}`, { signal });
+      if (r === 'network') return fail({ kind: 'network' });
+      if (r.res.status !== 200) return fail(failure(r.res, r.json));
+      const raw = Array.isArray(r.json.items) ? (r.json.items as Record<string, unknown>[]) : null;
+      const items = raw?.map(toInvitation);
+      if (!items || items.some((i) => i === null) || typeof r.json.totalCount !== 'number' || typeof r.json.totalPages !== 'number') return fail({ kind: 'failed' });
+      return { ok: true, data: { items: items as Invitation[], page: Number(r.json.page), pageSize: Number(r.json.pageSize), totalCount: r.json.totalCount, totalPages: r.json.totalPages } };
+    },
+
+    async createInvitation(input, csrf) {
+      const r = await call('POST', '/api/admin/invitations', { csrf, body: { email: input.email, validityHours: input.validityHours } });
+      if (r === 'network') return fail({ kind: 'network' });
+      if (r.res.status !== 201) return fail(failure(r.res, r.json));
+      const j = r.json;
+      if (typeof j.invitationId !== 'string' || typeof j.token !== 'string' || typeof j.email !== 'string' || typeof j.createdAt !== 'string' || typeof j.expiresAt !== 'string') return fail({ kind: 'failed' });
+      return { ok: true, data: { invitationId: j.invitationId, email: j.email, createdAt: j.createdAt, expiresAt: j.expiresAt, token: j.token } };
+    },
+
+    async revokeInvitation(id, csrf) {
+      const r = await call('POST', `/api/admin/invitations/${encodeURIComponent(id)}/revoke`, { csrf });
+      if (r === 'network') return fail({ kind: 'network' });
+      if (r.res.status !== 200) return fail(failure(r.res, r.json));
+      if (typeof r.json.invitationId !== 'string') return fail({ kind: 'failed' });
+      return { ok: true, data: { invitationId: r.json.invitationId, changed: r.json.changed === true, revokedAt: typeof r.json.revokedAt === 'string' ? r.json.revokedAt : null } };
     },
 
     async setStatus(id, action, expectedVersion, csrf) {

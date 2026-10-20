@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Options;
+﻿using Microsoft.Extensions.Options;
 
 namespace AccessGateway.Web.Bff;
 
@@ -27,6 +27,9 @@ public sealed class BffOptions
 
     /// <summary>Base da Admin API (rede interna), por exemplo http://admin-api:8080.</summary>
     public string AdminApiBaseUrl { get; set; } = "";
+
+    /// <summary>Origem pública do portal (esquema + host[:porta], sem caminho), usada para montar os links de convite. Vem da configuração, nunca de cabeçalhos do cliente.</summary>
+    public string PublicBaseUrl { get; set; } = "";
 
     public string AdminGroup { get; set; } = "gateway-admin";
 
@@ -57,6 +60,9 @@ public sealed class BffOptionsValidator : IValidateOptions<BffOptions>
         if (string.IsNullOrWhiteSpace(o.ClientId)) errors.Add("Bff:ClientId é obrigatório");
         if (string.IsNullOrWhiteSpace(o.ClientSecretFile) || !File.Exists(o.ClientSecretFile)) errors.Add("Bff:ClientSecretFile ausente ou inexistente");
         if (!Uri.TryCreate(o.AdminApiBaseUrl, UriKind.Absolute, out var api) || (api.Scheme != Uri.UriSchemeHttp && api.Scheme != Uri.UriSchemeHttps)) errors.Add("Bff:AdminApiBaseUrl inválido");
+        if (!Uri.TryCreate(o.PublicBaseUrl, UriKind.Absolute, out var pub) || (pub.Scheme != Uri.UriSchemeHttps && !(pub.Scheme == Uri.UriSchemeHttp && o.AllowInsecureCookies))
+            || !(pub.AbsolutePath is "/" or "") || pub.Query.Length > 0 || pub.Fragment.Length > 0 || pub.UserInfo.Length > 0)
+            errors.Add("Bff:PublicBaseUrl deve ser uma origem https absoluta, sem caminho, consulta ou credenciais (http só com AllowInsecureCookies, em laboratório)");
         if (string.IsNullOrWhiteSpace(o.AdminGroup)) errors.Add("Bff:AdminGroup é obrigatório");
         if (string.IsNullOrWhiteSpace(o.GroupsClaim)) errors.Add("Bff:GroupsClaim é obrigatório");
         var scopes = o.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);

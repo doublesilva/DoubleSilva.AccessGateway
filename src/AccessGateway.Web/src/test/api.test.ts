@@ -154,7 +154,7 @@ describe('cliente da API administrativa (via BFF)', () => {
 
   it('sessão, logout e provisionamento', async () => {
     const me = await adminApi(respond(200, { authenticated: true, name: 'Ana', username: 'ana', email: 'a@e.test', csrfToken: 'tok' })).session();
-    expect(me).toEqual({ ok: true, data: { name: 'Ana', username: 'ana', email: 'a@e.test', csrfToken: 'tok' } });
+    expect(me).toEqual({ ok: true, data: { name: 'Ana', username: 'ana', email: 'a@e.test', csrfToken: 'tok', publicBaseUrl: null } });
     expect(await adminApi(respond(401, { authenticated: false })).session()).toEqual({ ok: false, error: { kind: 'unauthenticated' } });
     const out = respond(204, null);
     await adminApi(out).logout('tok');

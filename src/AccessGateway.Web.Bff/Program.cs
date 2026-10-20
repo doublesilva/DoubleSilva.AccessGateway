@@ -161,6 +161,7 @@ namespace AccessGateway.Web.Bff
                     username = Claim("preferred_username"),
                     email = Claim("email"),
                     csrfToken = auth.Properties!.Items[CsrfItem],
+                    publicBaseUrl = options.PublicBaseUrl.TrimEnd('/'), // origem pública CONFIGURADA (nunca derivada de cabeçalhos da requisição): base dos links de convite
                     expiresAt = auth.Properties.ExpiresUtc,
                 });
             });
@@ -174,11 +175,17 @@ namespace AccessGateway.Web.Bff
                 return Results.StatusCode(StatusCodes.Status204NoContent);
             });
 
-            // Encaminhamento autenticado: SOMENTE /api/admin/users (privilégio mínimo do portal desta tarefa); o token vem da sessão, nunca do navegador.
-            app.Map("/api/admin/users/{**rest}", async (HttpContext http, IHttpClientFactory clients, MemorySessionStore store, ILoggerFactory lf) =>
-                await Forward(http, clients, store, lf, options));
-            app.Map("/api/admin/users", async (HttpContext http, IHttpClientFactory clients, MemorySessionStore store, ILoggerFactory lf) =>
-                await Forward(http, clients, store, lf, options));
+            // Encaminhamento autenticado por LISTA FECHADA de rota+método (não é um proxy de /api/admin/*); o token vem da sessão, nunca do navegador.
+            //   usuários (T09.8.1): /api/admin/users[/**] — GET, POST, PUT
+            //   convites (T09.8.2): GET|POST /api/admin/invitations e POST /api/admin/invitations/{guid}/revoke
+            app.Map("/api/admin/users/{**rest}", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
+                await Forward(http, clients, lf, "GET", "POST", "PUT"));
+            app.Map("/api/admin/users", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
+                await Forward(http, clients, lf, "GET", "POST", "PUT"));
+            app.Map("/api/admin/invitations", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
+                await Forward(http, clients, lf, "GET", "POST"));
+            app.Map("/api/admin/invitations/{id:guid}/revoke", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
+                await Forward(http, clients, lf, "POST"));
             app.Map("/api/{**rest}", () => Problem(404, "not-found", "Recurso inexistente."));
             app.Map("/bff/{**rest}", () => Problem(404, "not-found", "Recurso inexistente."));
 
@@ -231,11 +238,11 @@ namespace AccessGateway.Web.Bff
 
         private static readonly string[] ForwardedResponseHeaders = ["Content-Type", "Retry-After", "X-Correlation-Id", "Idempotent-Replayed", "Location"];
 
-        private static async Task<IResult> Forward(HttpContext http, IHttpClientFactory clients, MemorySessionStore store, ILoggerFactory lf, BffOptions options)
+        private static async Task<IResult> Forward(HttpContext http, IHttpClientFactory clients, ILoggerFactory lf, params string[] allowedMethods)
         {
             var auth = await http.AuthenticateAsync(CookieScheme);
             if (!auth.Succeeded) return Problem(401, "unauthenticated", "Sessão ausente ou expirada.");
-            if (http.Request.Method is not ("GET" or "POST" or "PUT")) return Problem(405, "method-not-allowed", "Método não permitido.");
+            if (!allowedMethods.Contains(http.Request.Method, StringComparer.Ordinal)) return Problem(405, "method-not-allowed", "Método não permitido.");
             var unsafeMethod = !(HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method));
             if (unsafeMethod && !CsrfValid(http, auth)) return Problem(403, "csrf-failed", "Requisição recusada.");
             var access = auth.Properties!.GetTokenValue("access_token");

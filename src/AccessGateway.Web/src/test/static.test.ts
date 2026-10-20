@@ -35,13 +35,23 @@ describe('proteção de credenciais no código-fonte', () => {
     }
   });
 
-  it('a área administrativa só fala com o BFF de mesma origem (/bff e /api/admin/users) e os comandos levam CSRF', () => {
+  it('a área administrativa só fala com o BFF de mesma origem (/bff, /api/admin/users e /api/admin/invitations) e os comandos levam CSRF', () => {
     const api = read('src/api/admin.ts');
     const paths = [...api.matchAll(/['`](\/(?:bff|api)\/[^'`?$]*)/g)].map((m) => m[1]!.replace(/\/$/, ''));
-    for (const p of paths) expect(p, p).toMatch(/^\/(bff\/(user|logout)|api\/admin\/users)/);
+    for (const p of paths) expect(p, p).toMatch(/^\/(bff\/(user|logout)|api\/admin\/(users|invitations))/);
     expect(api).toContain("credentials: 'same-origin'");
     expect(api).toContain("'X-CSRF-Token'");
     expect(api).toContain("'Idempotency-Key'");
+    expect(api).not.toMatch(/api\/admin\/(audit|invitations\/\$\{[^}]*\}\/(?!revoke))/); // nada além de listar/criar/revogar convites
+  });
+
+  it('o token do convite só é mantido em estado React e nunca é gravado, enviado de novo ou registrado', () => {
+    const page = read('src/admin/CreateInvitationPage.tsx');
+    expect(page).toContain('useState<CreatedInvitation | null>');
+    expect(page).not.toMatch(/localStorage|sessionStorage|history\.|location\.(hash|search|href)|console\.|fetch\(/);
+    const api = read('src/api/admin.ts');
+    const revoke = api.slice(api.indexOf('async revokeInvitation'));
+    expect(revoke.slice(0, 700)).not.toContain('token'); // a revogação usa só o id
   });
 
   it('só chama as duas rotas públicas de mesma origem e envia sempre pelo corpo', () => {

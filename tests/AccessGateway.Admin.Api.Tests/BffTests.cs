@@ -98,6 +98,7 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
         ["Bff:ClientId"] = "gateway-admin-bff",
         ["Bff:ClientSecretFile"] = LabEnv.Secret("LAB_BFF_SECRET_FILE"),
         ["Bff:AdminApiBaseUrl"] = "http://admin-api.test",
+        ["Bff:PublicBaseUrl"] = "https://admin.example.test",
         ["Bff:WebRoot"] = webRoot ?? WebRoot(),
     };
 
@@ -357,7 +358,7 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.Equal(HttpStatusCode.OK, prov.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Get, "/api/admin/users?status=Qualquer", jar)).StatusCode); // erro da API repassado como está
         // nada além de /api/admin/users é encaminhado (nem convites, nem auditoria, nem as rotas públicas)
-        foreach (var p in new[] { "/api/admin/audit-events", "/api/admin/invitations", "/api/invitations/accept", "/api/qualquer" })
+        foreach (var p in new[] { "/api/admin/audit-events", "/api/admin/invitations/abc/revoke", "/api/admin/invitations/extra", "/api/invitations/accept", "/api/qualquer" })
             Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Get, p, jar)).StatusCode);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(browser, HttpMethod.Delete, $"/api/admin/users/{f.Lab.PersonId}", jar, tweak: r => r.Headers.Add("X-CSRF-Token", "x"))).StatusCode);
     }
@@ -505,6 +506,134 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.DoesNotContain(cpf, await res.Content.ReadAsStringAsync());
     }
 
+    // ---------- T09.8.2: convites ----------
+
+    private static string NewInviteEmail() => $"bff.inv{Interlocked.Increment(ref _seq)}.{Guid.NewGuid():N}"[..36] + "@example.test";
+
+    [LabFact]
+    public async Task Convites_atravessam_o_BFF_com_CSRF_e_o_token_aparece_so_na_resposta_de_criacao()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var (jar, csrf) = await SignedIn(browser);
+        var email = NewInviteEmail();
+        var before = await Count("SELECT count(*) FROM identity.invitations");
+
+        // criação sem CSRF (ou de outra origem): recusada antes da API
+        foreach (var tweak in new Action<HttpRequestMessage>[] { _ => { }, r => r.Headers.Add("X-CSRF-Token", "errado"), r => { Csrf(csrf)(r); r.Headers.Add("Origin", "https://evil.example"); } })
+            Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, "/api/admin/invitations", jar, new { email }, tweak)).StatusCode);
+        Assert.Equal(before, await Count("SELECT count(*) FROM identity.invitations"));
+
+        var created = await Send(browser, HttpMethod.Post, "/api/admin/invitations", jar, new { email, validityHours = 48 }, Csrf(csrf));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.Contains("no-store", created.Headers.CacheControl!.ToString());
+        var body = await created.Content.ReadAsStringAsync();
+        var j = JsonDocument.Parse(body).RootElement;
+        var token = j.GetProperty("token").GetString()!;
+        var id = j.GetProperty("invitationId").GetGuid();
+        Assert.Matches("^agwi_[A-Za-z0-9_-]{43}$", token);
+        Assert.Equal(before + 1, await Count("SELECT count(*) FROM identity.invitations"));
+
+        // listagem: sem token nem hash, em nenhuma consulta posterior
+        var list = await Send(browser, HttpMethod.Get, $"/api/admin/invitations?email={Uri.EscapeDataString(email)}&status=Pending&page=1&pageSize=20", jar);
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        var listBody = await list.Content.ReadAsStringAsync();
+        Assert.Contains(id.ToString(), listBody);
+        Assert.DoesNotContain(token[5..], listBody);
+        Assert.DoesNotContain("tokenHash", listBody, StringComparison.OrdinalIgnoreCase);
+
+        // revogação: CSRF obrigatório; depois repetida sem alterar
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, $"/api/admin/invitations/{id}/revoke", jar)).StatusCode);
+        Assert.Equal(1, await Count($"SELECT count(*) FROM identity.invitations WHERE invitation_id = '{id}' AND revoked_at IS NULL"));
+        var revoked = await Send(browser, HttpMethod.Post, $"/api/admin/invitations/{id}/revoke", jar, tweak: Csrf(csrf));
+        Assert.Equal(HttpStatusCode.OK, revoked.StatusCode);
+        Assert.True(JsonDocument.Parse(await revoked.Content.ReadAsStringAsync()).RootElement.GetProperty("changed").GetBoolean());
+        var again = await Send(browser, HttpMethod.Post, $"/api/admin/invitations/{id}/revoke", jar, tweak: Csrf(csrf));
+        Assert.False(JsonDocument.Parse(await again.Content.ReadAsStringAsync()).RootElement.GetProperty("changed").GetBoolean());
+
+        // reemissão pelo mesmo endpoint: convite e token novos
+        var reissued = await Send(browser, HttpMethod.Post, "/api/admin/invitations", jar, new { email }, Csrf(csrf));
+        Assert.Equal(HttpStatusCode.Created, reissued.StatusCode);
+        var j2 = JsonDocument.Parse(await reissued.Content.ReadAsStringAsync()).RootElement;
+        Assert.NotEqual(id, j2.GetProperty("invitationId").GetGuid());
+        Assert.NotEqual(token, j2.GetProperty("token").GetString());
+
+        // o token não vai a logs do BFF nem a cookies
+        var logs = string.Join('\n', bff.Logs.Lines);
+        foreach (var secret in new[] { token, token[5..], j2.GetProperty("token").GetString()![5..], email, csrf })
+        {
+            Assert.DoesNotContain(secret, logs);
+            foreach (var raw in jar.Raw) Assert.DoesNotContain(secret, raw);
+        }
+    }
+
+    [LabFact]
+    public async Task Somente_os_tres_caminhos_de_convites_sao_encaminhados_e_sem_sessao_nada_passa()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var anon = new Jar();
+        foreach (var (m, p) in new[] { (HttpMethod.Get, "/api/admin/invitations"), (HttpMethod.Post, "/api/admin/invitations"), (HttpMethod.Post, $"/api/admin/invitations/{Guid.NewGuid()}/revoke") })
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, m, p, anon, body: "{}")).StatusCode);
+        var (jar, csrf) = await SignedIn(browser);
+        var id = Guid.NewGuid();
+        // fora da lista fechada: outros caminhos, ids que não são GUID, outros métodos
+        foreach (var (m, p) in new[] { (HttpMethod.Get, $"/api/admin/invitations/{id}"), (HttpMethod.Get, "/api/admin/invitations/nao-guid/revoke"), (HttpMethod.Post, "/api/admin/invitations/nao-guid/revoke"),
+                                      (HttpMethod.Post, $"/api/admin/invitations/{id}/revoke/extra"), (HttpMethod.Post, $"/api/admin/invitations/{id}"), (HttpMethod.Get, "/api/admin/audit-events") })
+        {
+            var r = await Send(browser, m, p, jar, tweak: Csrf(csrf));
+            Assert.True(r.StatusCode == HttpStatusCode.NotFound, $"{m} {p}: {(int)r.StatusCode}");
+        }
+
+        foreach (var (m, p) in new[] { (HttpMethod.Put, "/api/admin/invitations"), (HttpMethod.Delete, "/api/admin/invitations"), (HttpMethod.Get, $"/api/admin/invitations/{id}/revoke"), (HttpMethod.Put, $"/api/admin/invitations/{id}/revoke"), (HttpMethod.Delete, $"/api/admin/invitations/{id}/revoke") })
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(browser, m, p, jar, tweak: Csrf(csrf))).StatusCode);
+        // revogar convite inexistente: o 404 é da API (corpo problem+json), não do BFF
+        var missing = await Send(browser, HttpMethod.Post, $"/api/admin/invitations/{id}/revoke", jar, tweak: Csrf(csrf));
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Contains("not-found", await missing.Content.ReadAsStringAsync());
+    }
+
+    [LabFact]
+    public async Task A_origem_dos_links_vem_da_configuracao_e_nunca_de_cabecalhos_do_cliente()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        var (jar, _) = await SignedIn(browser);
+        var me = await Send(browser, HttpMethod.Get, "/bff/user", jar, tweak: r => { r.Headers.Add("X-Forwarded-Host", "evil.example"); r.Headers.Add("X-Forwarded-Proto", "http"); r.Headers.Add("Forwarded", "host=evil.example"); });
+        var j = JsonDocument.Parse(await me.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("https://admin.example.test", j.GetProperty("publicBaseUrl").GetString());
+    }
+
+    [LabFact]
+    public async Task Limite_de_escrita_na_criacao_de_convites_e_repassado_e_falha_a_montante_nao_cria_duplicado()
+    {
+        var cfg = f.Lab.Config();
+        cfg["AdminApi:RateLimiting:WritePermitLimit"] = "2";
+        await using var limited = f.Lab.Factory(cfg);
+        await using var bff = NewBff(limited);
+        using var browser = Browser(bff);
+        var (jar, csrf) = await SignedIn(browser);
+        var before = await Count("SELECT count(*) FROM identity.invitations");
+        Assert.Equal(HttpStatusCode.Created, (await Send(browser, HttpMethod.Post, "/api/admin/invitations", jar, new { email = NewInviteEmail() }, Csrf(csrf))).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await Send(browser, HttpMethod.Post, "/api/admin/invitations", jar, new { email = NewInviteEmail() }, Csrf(csrf))).StatusCode);
+        var blocked = await Send(browser, HttpMethod.Post, "/api/admin/invitations", jar, new { email = NewInviteEmail() }, Csrf(csrf));
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        Assert.NotNull(blocked.Headers.RetryAfter);
+        Assert.Equal(before + 2, await Count("SELECT count(*) FROM identity.invitations"));
+
+        await using var api = f.Lab.Factory();
+        await using var down = NewBff(api, upstream: () => new ThrowingHandler());
+        using var b2 = Browser(down);
+        var (jar2, csrf2) = await SignedIn(b2);
+        var res = await Send(b2, HttpMethod.Post, "/api/admin/invitations", jar2, new { email = NewInviteEmail() }, Csrf(csrf2));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
+        Assert.Contains("outcome-unknown", await res.Content.ReadAsStringAsync()); // o BFF não repete: nenhuma segunda tentativa automática
+        Assert.Equal(before + 2, await Count("SELECT count(*) FROM identity.invitations"));
+    }
+
     [LabFact]
     public async Task Configuracao_insegura_ou_incompleta_impede_o_BFF_de_iniciar()
     {
@@ -521,6 +650,10 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
             ["sem openid"] = c => c["Bff:Scopes"] = "profile",
             ["sessão longa demais"] = c => c["Bff:SessionMaxMinutes"] = "100000",
             ["WebRoot inexistente"] = c => c["Bff:WebRoot"] = "/nao/existe",
+            ["sem PublicBaseUrl"] = c => c.Remove("Bff:PublicBaseUrl"),
+            ["PublicBaseUrl http"] = c => c["Bff:PublicBaseUrl"] = "http://admin.example.test",
+            ["PublicBaseUrl com caminho"] = c => c["Bff:PublicBaseUrl"] = "https://admin.example.test/portal",
+            ["PublicBaseUrl com credenciais"] = c => c["Bff:PublicBaseUrl"] = "https://u:p@admin.example.test",
         };
         foreach (var (name, mutate) in cases)
         {

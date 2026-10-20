@@ -4,6 +4,8 @@ import type { AdminError, ProvisioningState, UserStatus } from '../api/admin';
 
 export const STATUS_LABEL: Record<UserStatus, string> = { Pending: 'Pendente', Active: 'Ativo', Disabled: 'Desativado' };
 
+export const INVITATION_LABEL: Record<string, string> = { Pending: 'Pendente', Consumed: 'Utilizado', Expired: 'Expirado', Revoked: 'Revogado' };
+
 export const STATUS_HELP: Record<UserStatus, string> = {
   Pending: 'Cadastro ainda não ativado.',
   Active: 'Ativação registrada pelo administrador.',
@@ -60,6 +62,11 @@ export function errorText(e: AdminError): { title: string; text: string } {
     case 'invalid-transition': return { title: 'Transição não permitida.', text: 'O status atual não permite esta ação.' };
     case 'activation-not-ready': return { title: 'O cadastro ainda não está pronto para ativação.', text: 'Há etapas pendentes do convite. Nada foi alterado.' };
     case 'idempotency-key-conflict': return { title: 'Cadastro anterior com outro conteúdo.', text: 'Uma tentativa anterior com esta chave pode ter sido concluída com dados diferentes. Consulte a lista de usuários antes de repetir.' };
+    case 'invalid-validity': return { title: 'Validade fora da faixa.', text: 'Informe uma validade em horas dentro da faixa permitida (1 a 168).' };
+    case 'invitation-already-pending': return { title: 'Já existe um convite ativo para este e-mail.', text: 'Revogue o convite pendente antes de emitir outro, ou aguarde a expiração.' };
+    case 'invitation-limit-reached': return { title: 'Limite de convites atingido.', text: 'Já foram criados cinco convites para este e-mail nas últimas 24 horas. Tente novamente mais tarde.' };
+    case 'invitation-expired': return { title: 'O convite já expirou.', text: 'Convites expirados não podem ser revogados; emita um novo, se necessário.' };
+    case 'invitation-consumed': return { title: 'O convite já foi utilizado.', text: 'Convites utilizados não podem ser revogados.' };
     case 'rate-limited': return { title: 'Muitas requisições.', text: 'Aguarde um pouco antes de tentar novamente.' };
     case 'outcome-unknown': return { title: 'Resultado desconhecido.', text: 'Não foi possível confirmar se a operação foi aplicada. Consulte os dados antes de repetir.' };
     case 'unavailable': return { title: 'Serviço temporariamente indisponível.', text: 'Nada foi alterado. Tente novamente em instantes.' };

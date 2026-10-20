@@ -190,6 +190,9 @@ body {
 .agw-dl dt { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
 .agw-dl dd { margin: 0; overflow-wrap: anywhere; }
 .agw-steps { margin: 6px 0 8px; padding-left: 20px; }
+.agw-linkbox { margin: 8px 0 16px; }
+.agw-linkbox .agw-input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
+.agw-copystatus { color: var(--muted); font-size: 0.9rem; }
 .agw-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: grid; place-items: center; padding: 16px; z-index: 10; }
 .agw-dialog { width: 100%; max-width: 28rem; background: var(--surface); color: var(--text); border-radius: var(--radius); padding: 20px; border: 1px solid var(--border); }
 .agw-dialog-title { margin: 0 0 8px; font-size: 1.15rem; }
