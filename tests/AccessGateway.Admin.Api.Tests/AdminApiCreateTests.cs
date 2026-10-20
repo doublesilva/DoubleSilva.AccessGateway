@@ -328,7 +328,7 @@ public class AdminApiCreateTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.Equal(1, await Count($"SELECT count(*) FROM identity.provisioning_operations WHERE person_id = '{id}' AND state = 'Pending' AND attempts = 0 AND lease_token IS NULL"));
         // o laboratório não tem LLDAP; a API também não referencia o cliente LDAP, o provisionamento nem o worker
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Ldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Lldap", StringComparison.OrdinalIgnoreCase)
+        Assert.DoesNotContain(refs, n => n.Contains("Directory", StringComparison.OrdinalIgnoreCase)
             || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
     }
 

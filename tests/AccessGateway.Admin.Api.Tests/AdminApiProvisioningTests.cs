@@ -357,7 +357,7 @@ public class AdminApiProvisioningTests(CreateFixture f) : IClassFixture<CreateFi
         Assert.Contains("admin-provisioning", text);
         foreach (var secret in new[] { id.ToString(), username, "Nome Para Prov", "Timeout", f.AdminToken, f.OwnerToken, LabEnv.RolePassword, LabEnv.WritePassword }) Assert.DoesNotContain(secret, text);
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Ldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Lldap", StringComparison.OrdinalIgnoreCase)
+        Assert.DoesNotContain(refs, n => n.Contains("Directory", StringComparison.OrdinalIgnoreCase)
             || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
     }
 }

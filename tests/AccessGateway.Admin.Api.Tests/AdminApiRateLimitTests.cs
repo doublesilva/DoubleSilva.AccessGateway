@@ -321,7 +321,7 @@ public class AdminApiRateLimitTests(CreateFixture f) : IClassFixture<CreateFixtu
         Assert.Equal(HttpStatusCode.TooManyRequests, await Status(dc, Get(ById, t3)));
         Assert.Equal(HttpStatusCode.TooManyRequests, await Status(dc, Get("/api/admin/audit-events", t3)));
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Ldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Lldap", StringComparison.OrdinalIgnoreCase)
+        Assert.DoesNotContain(refs, n => n.Contains("Directory", StringComparison.OrdinalIgnoreCase)
             || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
     }
 

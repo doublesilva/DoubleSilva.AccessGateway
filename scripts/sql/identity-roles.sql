@@ -108,3 +108,7 @@ GRANT USAGE ON SEQUENCE identity.provisioning_operations_sequence_seq TO agw_inv
 GRANT INSERT ON identity.admin_audit_events TO agw_invite;
 GRANT SELECT (invitation_id, email, token_hash, created_at, expires_at, consumed_at, revoked_at, consumed_person_id) ON identity.invitations TO agw_invite;
 GRANT UPDATE (consumed_at, consumed_person_id) ON identity.invitations TO agw_invite;
+-- T09.7.3: autorização de senha inicial. INSERT na aceitação (só hash/validade); UPDATE só das colunas de estado; sem DELETE/TRUNCATE (e o gatilho os recusa). Nenhuma coluna guarda senha.
+GRANT SELECT (setup_id, person_id, token_hash, created_at, expires_at, state, claimed_at, configured_at, reconciliation_at, attempts, last_code) ON identity.password_setups TO agw_invite;
+GRANT INSERT (setup_id, person_id, token_hash, expires_at) ON identity.password_setups TO agw_invite;
+GRANT UPDATE (state, claimed_at, configured_at, reconciliation_at, attempts, last_code) ON identity.password_setups TO agw_invite;

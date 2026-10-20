@@ -16,6 +16,9 @@ public enum AdminAuditOperation
 
     /// <summary>T09.7.2 — aceitação de convite (evento de SISTEMA: origem explícita, sem ator administrativo).</summary>
     AcceptInvitation,
+
+    /// <summary>T09.7.3 — senha inicial definida no diretório (evento de SISTEMA; nunca a senha nem o token).</summary>
+    SetPassword,
 }
 
 /// <summary>

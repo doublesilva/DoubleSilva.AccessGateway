@@ -144,9 +144,9 @@ Assert.Equal(1, await db.ScalarAsync<long>("SELECT version FROM identity.identit
         await db.Store.AddAsync(identity, Fake.Protected(), default, new ProvisioningIntent(Guid.NewGuid(), ProvisioningKind.CreateUser));
         var ids = await db.ScalarAsync<string>("SELECT string_agg(id::text || version::text, ',' ORDER BY id) FROM identity.identities");
         var ops = await db.ScalarAsync<string>("SELECT string_agg(operation_id::text || state, ',' ORDER BY sequence) FROM identity.provisioning_operations");
-        var objectsSql = "SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname NOT LIKE '%admin_audit%' AND c.relname NOT LIKE '%admin_idem%' AND c.relname NOT LIKE '%invitation%'";
+        var objectsSql = "SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname NOT LIKE '%admin_audit%' AND c.relname NOT LIKE '%admin_idem%' AND c.relname NOT LIKE '%invitation%' AND c.relname NOT LIKE '%password_setup%'";
         var objects = await db.ScalarAsync<string>(objectsSql);
-        var funcs = await db.ScalarAsync<string>("SELECT string_agg(proname, ',' ORDER BY proname) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='identity' AND proname NOT LIKE '%admin_audit%' AND proname NOT LIKE '%admin_idem%' AND proname NOT LIKE '%invitation%'");
+        var funcs = await db.ScalarAsync<string>("SELECT string_agg(proname, ',' ORDER BY proname) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='identity' AND proname NOT LIKE '%admin_audit%' AND proname NOT LIKE '%admin_idem%' AND proname NOT LIKE '%invitation%' AND proname NOT LIKE '%password_setup%'");
 
         await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList().BeforeMigration("AdminAuditEvents"));
         Assert.Equal(0, await db.ScalarAsync<long>("SELECT count(*) FROM information_schema.tables WHERE table_schema='identity' AND table_name='admin_audit_events'"));
@@ -154,7 +154,7 @@ Assert.Equal(1, await db.ScalarAsync<long>("SELECT version FROM identity.identit
         Assert.Equal(ids, await db.ScalarAsync<string>("SELECT string_agg(id::text || version::text, ',' ORDER BY id) FROM identity.identities"));
         Assert.Equal(ops, await db.ScalarAsync<string>("SELECT string_agg(operation_id::text || state, ',' ORDER BY sequence) FROM identity.provisioning_operations"));
         Assert.Equal(objects, await db.ScalarAsync<string>(objectsSql));
-        Assert.Equal(funcs, await db.ScalarAsync<string>("SELECT string_agg(proname, ',' ORDER BY proname) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='identity' AND proname NOT LIKE '%admin_audit%' AND proname NOT LIKE '%admin_idem%' AND proname NOT LIKE '%invitation%'"));
+        Assert.Equal(funcs, await db.ScalarAsync<string>("SELECT string_agg(proname, ',' ORDER BY proname) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='identity' AND proname NOT LIKE '%admin_audit%' AND proname NOT LIKE '%admin_idem%' AND proname NOT LIKE '%invitation%' AND proname NOT LIKE '%password_setup%'"));
 
         await IdentityDatabase.MigrateAsync(db.DataSource);
         Assert.Equal(1, await db.ScalarAsync<long>("SELECT count(*) FROM information_schema.tables WHERE table_schema='identity' AND table_name='admin_audit_events'"));

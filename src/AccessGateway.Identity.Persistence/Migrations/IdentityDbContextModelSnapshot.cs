@@ -98,7 +98,7 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_admin_audit_error_code", "error_code IS NULL OR error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
 
-                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation')");
+                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword')");
 
                             t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                         });
@@ -364,6 +364,93 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.PasswordSetupRecord", b =>
+                {
+                    b.Property<Guid>("SetupId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("setup_id");
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("attempts");
+
+                    b.Property<DateTimeOffset?>("ClaimedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("claimed_at");
+
+                    b.Property<DateTimeOffset?>("ConfiguredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("configured_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("LastCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("last_code");
+
+                    b.Property<Guid>("PersonId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("person_id");
+
+                    b.Property<DateTimeOffset?>("ReconciliationAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reconciliation_at");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasDefaultValue("Pending")
+                        .HasColumnName("state");
+
+                    b.Property<byte[]>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("token_hash");
+
+                    b.HasKey("SetupId")
+                        .HasName("pk_password_setups");
+
+                    b.HasIndex("PersonId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_password_setups_person");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("ux_password_setups_token_hash");
+
+                    b.ToTable("password_setups", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_password_setups_attempts", "attempts >= 0");
+
+                            t.HasCheckConstraint("ck_password_setups_claimed", "(state = 'Applying') = (claimed_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_password_setups_code", "last_code IS NULL OR last_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
+
+                            t.HasCheckConstraint("ck_password_setups_configured", "(state = 'PasswordConfigured') = (configured_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_password_setups_reconciliation", "(state = 'ReconciliationRequired') = (reconciliation_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_password_setups_state", "state IN ('Pending', 'Applying', 'PasswordConfigured', 'ReconciliationRequired')");
+
+                            t.HasCheckConstraint("ck_password_setups_token_hash", "octet_length(token_hash) = 32");
+
+                            t.HasCheckConstraint("ck_password_setups_window", "expires_at > created_at");
+                        });
+                });
+
             modelBuilder.Entity("AccessGateway.Identity.Persistence.ProvisioningOperationRecord", b =>
                 {
                     b.Property<Guid>("OperationId")
@@ -533,6 +620,16 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .HasForeignKey("ConsumedPersonId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_invitations_consumed_person");
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.PasswordSetupRecord", b =>
+                {
+                    b.HasOne("AccessGateway.Identity.Persistence.IdentityRecord", null)
+                        .WithMany()
+                        .HasForeignKey("PersonId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_password_setups_identity");
                 });
 
             modelBuilder.Entity("AccessGateway.Identity.Persistence.ProvisioningOperationRecord", b =>

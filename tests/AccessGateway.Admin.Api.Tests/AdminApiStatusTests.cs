@@ -290,7 +290,7 @@ public class AdminApiStatusTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.Equal(HttpStatusCode.OK, (await Do(id, "activate", 1)).Status);
         Assert.Equal(1, await Count($"SELECT count(*) FROM identity.provisioning_operations WHERE person_id = '{id}' AND kind = 'SetAccessState' AND state = 'Pending' AND attempts = 0 AND lease_token IS NULL"));
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Ldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Lldap", StringComparison.OrdinalIgnoreCase)
+        Assert.DoesNotContain(refs, n => n.Contains("Directory", StringComparison.OrdinalIgnoreCase)
             || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
     }
 

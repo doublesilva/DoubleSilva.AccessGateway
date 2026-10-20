@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Options;
+﻿using Microsoft.Extensions.Options;
 
 namespace AccessGateway.Admin.Api;
 
@@ -39,6 +39,42 @@ public sealed class AdminApiOptions
 
     /// <summary>Convites administrativos (T09.7.1): limites de validade e de emissão por destinatário.</summary>
     public InvitationOptions Invitations { get; set; } = new();
+
+    /// <summary>Senha inicial de identidade convidada (T09.7.3): validade da credencial e conexão LDAPS da conta técnica gateway-pw.</summary>
+    public PasswordSetupOptions PasswordSetup { get; set; } = new();
+
+    public sealed class PasswordSetupOptions
+    {
+        /// <summary>Validade da credencial de definição de senha, em horas (1–72). Padrão 24.</summary>
+        public int ValidityHours { get; set; } = 24;
+
+        /// <summary>Tamanho mínimo da senha (8–128). Padrão 12. O LLDAP não impõe tamanho; a política é desta API.</summary>
+        public int MinPasswordLength { get; set; } = 12;
+
+        /// <summary>Tamanho máximo da senha em caracteres (MinPasswordLength–256). Padrão 128.</summary>
+        public int MaxPasswordLength { get; set; } = 128;
+
+        /// <summary>LDAP do LLDAP. Vazio ⇒ a definição de senha responde 503 sem reservar a autorização (a aceitação continua funcionando).</summary>
+        public string Host { get; set; } = "";
+
+        public int Port { get; set; } = 636;
+
+        public string BaseDn { get; set; } = "";
+
+        /// <summary>Conta técnica (gateway-pw, grupo lldap_password_manager). Nunca uma conta administrativa.</summary>
+        public string UserName { get; set; } = "gateway-pw";
+
+        public string PasswordFile { get; set; } = "";
+
+        /// <summary>LDAPS com certificado validado. Só <c>false</c> junto de AllowInsecureTransport (laboratório).</summary>
+        public bool UseTls { get; set; } = true;
+
+        public bool AllowInsecureTransport { get; set; }
+
+        public int TimeoutSeconds { get; set; } = 10;
+
+        public bool Configured => !string.IsNullOrWhiteSpace(Host);
+    }
 
     public sealed class InvitationOptions
     {
@@ -175,6 +211,20 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
         if (inv.MinValidityHours < 1 || inv.MaxValidityHours > 720 || inv.MinValidityHours > inv.MaxValidityHours || inv.DefaultValidityHours < inv.MinValidityHours || inv.DefaultValidityHours > inv.MaxValidityHours)
             errors.Add("Invitations: validade inválida (1 ≤ mínimo ≤ padrão ≤ máximo ≤ 720 horas)");
         if (inv.MaxPerEmailPerDay is < 1 or > 50) errors.Add("Invitations:MaxPerEmailPerDay fora de 1–50");
+
+        var ps = o.PasswordSetup;
+        if (ps.ValidityHours is < 1 or > 72) errors.Add("PasswordSetup:ValidityHours fora de 1–72");
+        if (ps.MinPasswordLength is < 8 or > 128 || ps.MaxPasswordLength < ps.MinPasswordLength || ps.MaxPasswordLength > 256) errors.Add("PasswordSetup: tamanho de senha inválido (8 ≤ mínimo ≤ máximo ≤ 256)");
+        if (ps.Configured)
+        {
+            if (ps.Port is < 1 or > 65535) errors.Add("PasswordSetup:Port inválido");
+            if (string.IsNullOrWhiteSpace(ps.BaseDn)) errors.Add("PasswordSetup:BaseDn é obrigatório");
+            if (string.IsNullOrWhiteSpace(ps.UserName)) errors.Add("PasswordSetup:UserName é obrigatório");
+            else if (ps.UserName is "admin" or "authelia" || ps.UserName.Contains("admin", StringComparison.OrdinalIgnoreCase)) errors.Add("PasswordSetup:UserName deve ser a conta técnica restrita (não administrativa nem authelia)");
+            if (string.IsNullOrWhiteSpace(ps.PasswordFile) || !File.Exists(ps.PasswordFile)) errors.Add("PasswordSetup:PasswordFile ausente ou inexistente");
+            if (!ps.UseTls && !ps.AllowInsecureTransport) errors.Add("PasswordSetup:UseTls=false exige AllowInsecureTransport=true (apenas laboratório)");
+            if (ps.TimeoutSeconds is < 1 or > 60) errors.Add("PasswordSetup:TimeoutSeconds fora de 1–60");
+        }
 
         var rl = o.RateLimiting;
         if (rl.ReadPermitLimit is < 1 or > 100_000) errors.Add("RateLimiting:ReadPermitLimit fora de 1–100000");

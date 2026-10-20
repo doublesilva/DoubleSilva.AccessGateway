@@ -66,6 +66,32 @@ internal sealed class InvitationRecord
 
     public Guid? ConsumedPersonId { get; set; }
 }
+/// <summary>Autorização de definição da senha inicial (T09.7.3). Só o HASH do token; nunca o token, a senha, hash de senha ou material do LLDAP.</summary>
+internal sealed class PasswordSetupRecord
+{
+    public Guid SetupId { get; set; }
+
+    public Guid PersonId { get; set; }
+
+    public byte[] TokenHash { get; set; } = [];
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset ExpiresAt { get; set; }
+
+    public string State { get; set; } = "";
+
+    public DateTimeOffset? ClaimedAt { get; set; }
+
+    public DateTimeOffset? ConfiguredAt { get; set; }
+
+    public DateTimeOffset? ReconciliationAt { get; set; }
+
+    public int Attempts { get; set; }
+
+    public string? LastCode { get; set; }
+}
+
 
 /// <summary>Resultado confirmado de um cadastro idempotente (T09.6.11). Só valores não reversíveis; nenhum dado pessoal.</summary>
 internal sealed class AdminIdempotencyRecord
@@ -159,6 +185,8 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
 
     public DbSet<InvitationRecord> Invitations => Set<InvitationRecord>();
 
+    public DbSet<PasswordSetupRecord> PasswordSetups => Set<PasswordSetupRecord>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(Schema);
@@ -202,7 +230,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             // Sem chave estrangeira: o evento de uma tentativa pode se referir a identidade inexistente, e a auditoria não pode depender da linha auditada.
             e.ToTable("admin_audit_events", t =>
             {
-                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation')");
+                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword')");
                 t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                 t.HasCheckConstraint("ck_admin_audit_confirmed", "(result = 'Succeeded') = confirmed_change"); // Succeeded só junto da alteração confirmada; tentativas nunca
                 t.HasCheckConstraint("ck_admin_audit_actor", "actor_issuer ~ '^[\x21-\x7E]+$' AND actor_subject ~ '^[\x21-\x7E]+$' AND correlation_id ~ '^[\x21-\x7E]+$'");
@@ -246,6 +274,36 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.HasIndex(x => x.PersonId).IsUnique().HasDatabaseName("ux_admin_idem_person_id");
             e.HasIndex(x => x.ActorId).HasDatabaseName("ix_admin_idem_actor");
             e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_admin_idem_identity");
+        });
+
+        modelBuilder.Entity<PasswordSetupRecord>(e =>
+        {
+            e.ToTable("password_setups", t =>
+            {
+                t.HasCheckConstraint("ck_password_setups_token_hash", "octet_length(token_hash) = 32");
+                t.HasCheckConstraint("ck_password_setups_window", "expires_at > created_at");
+                t.HasCheckConstraint("ck_password_setups_state", "state IN ('Pending', 'Applying', 'PasswordConfigured', 'ReconciliationRequired')");
+                t.HasCheckConstraint("ck_password_setups_claimed", "(state = 'Applying') = (claimed_at IS NOT NULL)");
+                t.HasCheckConstraint("ck_password_setups_configured", "(state = 'PasswordConfigured') = (configured_at IS NOT NULL)");
+                t.HasCheckConstraint("ck_password_setups_reconciliation", "(state = 'ReconciliationRequired') = (reconciliation_at IS NOT NULL)");
+                t.HasCheckConstraint("ck_password_setups_attempts", "attempts >= 0");
+                t.HasCheckConstraint("ck_password_setups_code", "last_code IS NULL OR last_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
+            });
+            e.HasKey(x => x.SetupId).HasName("pk_password_setups");
+            e.Property(x => x.SetupId).HasColumnName("setup_id").ValueGeneratedNever();
+            e.Property(x => x.PersonId).HasColumnName("person_id").IsRequired();
+            e.Property(x => x.TokenHash).HasColumnName("token_hash").IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
+            e.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+            e.Property(x => x.State).HasColumnName("state").HasMaxLength(24).IsRequired().HasDefaultValue("Pending");
+            e.Property(x => x.ClaimedAt).HasColumnName("claimed_at");
+            e.Property(x => x.ConfiguredAt).HasColumnName("configured_at");
+            e.Property(x => x.ReconciliationAt).HasColumnName("reconciliation_at");
+            e.Property(x => x.Attempts).HasColumnName("attempts").HasDefaultValue(0);
+            e.Property(x => x.LastCode).HasColumnName("last_code").HasMaxLength(64);
+            e.HasIndex(x => x.TokenHash).IsUnique().HasDatabaseName("ux_password_setups_token_hash");
+            e.HasIndex(x => x.PersonId).IsUnique().HasDatabaseName("ux_password_setups_person");
+            e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_password_setups_identity");
         });
 
         modelBuilder.Entity<InvitationRecord>(e =>

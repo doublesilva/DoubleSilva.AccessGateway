@@ -5,13 +5,17 @@ namespace AccessGateway.Identity.Persistence;
 /// <summary>Consumo de convite pedido junto da criação da identidade. Só o hash SHA-256 de 32 bytes do token; nunca o token.</summary>
 public sealed class InvitationConsumption
 {
-    public InvitationConsumption(byte[] tokenHash)
+    public InvitationConsumption(byte[] tokenHash, PasswordSetupGrant? passwordSetup = null)
     {
+        PasswordSetup = passwordSetup;
         if (tokenHash is not { Length: 32 }) throw new ArgumentException("O hash do token tem 32 bytes.", nameof(tokenHash));
         TokenHash = tokenHash.ToArray();
     }
 
     public byte[] TokenHash { get; }
+
+    /// <summary>T09.7.3: credencial de definição da senha inicial, gravada (só o hash) na mesma transação da aceitação.</summary>
+    public PasswordSetupGrant? PasswordSetup { get; }
 
     public override string ToString() => "InvitationConsumption(***)";
 }

@@ -477,7 +477,7 @@ public class AdminApiInvitationTests(CreateFixture f) : IClassFixture<CreateFixt
         Assert.Equal(HttpStatusCode.Created, (await Invite(NewEmail())).Status);
         Assert.Equal((ids, ops), (await Count("SELECT count(*) FROM identity.identities"), await Count("SELECT count(*) FROM identity.provisioning_operations")));
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Ldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Lldap", StringComparison.OrdinalIgnoreCase)
+        Assert.DoesNotContain(refs, n => n.Contains("Directory", StringComparison.OrdinalIgnoreCase)
             || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
     }
 

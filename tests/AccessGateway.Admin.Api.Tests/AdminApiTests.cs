@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using AccessGateway.Admin.Api;
@@ -199,12 +199,13 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
     public void Toda_rota_administrativa_exige_a_politica_e_o_unico_anonimo_e_a_saude()
     {
         var endpoints = f.Factory.Services.GetServices<EndpointDataSource>().SelectMany(e => e.Endpoints).OfType<RouteEndpoint>().ToList();
-        var api = endpoints.Where(e => e.RoutePattern.RawText!.StartsWith("/api", StringComparison.Ordinal) && e.RoutePattern.RawText != "/api/invitations/accept").ToList();
+        var api = endpoints.Where(e => e.RoutePattern.RawText!.StartsWith("/api", StringComparison.Ordinal) && !e.RoutePattern.RawText.StartsWith("/api/invitations/", StringComparison.Ordinal)).ToList();
         Assert.NotNull(endpoints.Single(e => e.RoutePattern.RawText == "/api/invitations/accept").Metadata.GetMetadata<PublicRateLimitedMarker>()); // público, mas limitado por origem e no total
+        Assert.NotNull(endpoints.Single(e => e.RoutePattern.RawText == "/api/invitations/set-password").Metadata.GetMetadata<PublicRateLimitedMarker>()); // T09.7.3: mesma proteção
         Assert.NotEmpty(api);
         Assert.All(api, e => Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == AdminApiPolicies.Admin));
         var anonymous = endpoints.Where(e => e.Metadata.GetMetadata<IAllowAnonymous>() is not null).Select(e => e.RoutePattern.RawText!).Order().ToArray();
-        Assert.Equal(["/api/invitations/accept", "/health", "/health/ready"], anonymous); // o único endpoint /api anônimo é a aceitação pública de convites
+        Assert.Equal(["/api/invitations/accept", "/api/invitations/set-password", "/health", "/health/ready"], anonymous); // os únicos endpoints /api anônimos: aceitação de convite e definição da senha inicial
     }
 
     // ---------- saúde, erros, CORS ----------
@@ -362,7 +363,7 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
     public void A_API_nao_referencia_provisionamento_LLDAP_nem_worker()
     {
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Lldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(refs, n => n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

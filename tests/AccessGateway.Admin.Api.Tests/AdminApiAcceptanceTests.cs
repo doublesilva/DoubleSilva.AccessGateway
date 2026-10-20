@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Builder;
+﻿using Microsoft.AspNetCore.Builder;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -157,9 +157,10 @@ public class AdminApiAcceptanceTests(CreateFixture f) : IClassFixture<CreateFixt
         var (status, j, body, res) = await Send(Post(new { token, username, fullName = "Convidado Aceitou Silva", cpf, phone = "(51) 97777-0001" })); // sem Authorization
         Assert.Equal(HttpStatusCode.Created, status);
         Assert.Contains("no-store", res.Headers.CacheControl!.ToString());
-        Assert.Equal(["directoryProvisioning", "message", "nextStep", "personId", "status", "username"], j.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
-        Assert.Equal((username, "Pending", "Pending", "PasswordSetupPending"), (j.GetProperty("username").GetString(), j.GetProperty("status").GetString(), j.GetProperty("directoryProvisioning").GetString(), j.GetProperty("nextStep").GetString()));
-        Assert.Contains("NÃO pode ser usada para autenticar", j.GetProperty("message").GetString());
+        Assert.Equal(["directoryProvisioning", "message", "nextStep", "passwordSetupExpiresAt", "passwordSetupToken", "personId", "status", "username"], j.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal((username, "Pending", "Pending", "SetInitialPassword"), (j.GetProperty("username").GetString(), j.GetProperty("status").GetString(), j.GetProperty("directoryProvisioning").GetString(), j.GetProperty("nextStep").GetString()));
+        Assert.Contains("BLOQUEADA", j.GetProperty("message").GetString());
+        Assert.Matches("^agwp_[A-Za-z0-9_-]{43}$", j.GetProperty("passwordSetupToken").GetString()!);
         foreach (var secret in new[] { cpf, token, token[5..], email, "cpf", "hmac", "cipher", "Convidado Aceitou" }) Assert.DoesNotContain(secret, body, StringComparison.OrdinalIgnoreCase);
 
         var id = j.GetProperty("personId").GetGuid();
@@ -448,8 +449,8 @@ public class AdminApiAcceptanceTests(CreateFixture f) : IClassFixture<CreateFixt
     public async Task Sem_LDAP_sem_exigir_JWT_e_endpoints_administrativos_continuam_protegidos()
     {
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Ldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Lldap", StringComparison.OrdinalIgnoreCase)
-            || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
+        // T09.7.3: a API referencia SOMENTE o cliente de senha (AccessGateway.Lldap: Password Modify); nunca o provisionamento nem o worker
+        Assert.DoesNotContain(refs, n => n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
         var (token, _, _) = await NewInvitation();
         Assert.Equal(HttpStatusCode.Created, (await Send(Post(Form(token, NewUser()), bearer: "lixo-ignorado"))).Status); // um Bearer inválido não impede o endpoint público
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send(Http.Get("/api/admin/invitations", null))).Status);

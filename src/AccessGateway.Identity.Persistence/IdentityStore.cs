@@ -197,6 +197,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
             }
 
             await db.SaveChangesAsync(ct);
+            if (invitation?.PasswordSetup is { } grant) await PasswordSetupStore.InsertAsync((NpgsqlTransaction)tx.GetDbTransaction(), grant, record.Id, ct);
             if (intent is not null && changed)
             {
                 var queued = await ProvisioningStore.EnqueueAsync((NpgsqlTransaction)tx.GetDbTransaction(), intent.OperationId, record.Id, intent.Kind, ct);

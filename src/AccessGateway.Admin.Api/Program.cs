@@ -1,4 +1,4 @@
-using AccessGateway.Identity;
+﻿using AccessGateway.Identity;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Text.RegularExpressions;
 using System.Net.Mime;
@@ -57,7 +57,16 @@ namespace AccessGateway.Admin.Api
     public sealed record InvitationListResponse(IReadOnlyList<InvitationResponse> Items, int Page, int PageSize, long TotalCount, int TotalPages);
 
     /// <summary>Resposta da aceitação: sem CPF, HMAC, cifra, e-mail ou token.</summary>
-    public sealed record InvitationAcceptedResponse(Guid PersonId, string Username, string Status, string DirectoryProvisioning, string NextStep, string Message);
+    public sealed record InvitationAcceptedResponse(Guid PersonId, string Username, string Status, string DirectoryProvisioning, string NextStep, string Message, string PasswordSetupToken, DateTimeOffset PasswordSetupExpiresAt);
+
+    /// <summary>Resposta da definição de senha: nunca a senha, o token ou CPF. A identidade permanece bloqueada (<c>AccessReleased=false</c>).</summary>
+    public sealed record PasswordSetResponse(Guid PersonId, string Username, string State, bool AccessReleased, string Message);
+
+    /// <summary>Acesso ao LDAP de senhas (conta gateway-pw sobre LDAPS); <c>null</c> quando não configurado.</summary>
+    public sealed class PasswordDirectory(AccessGateway.Lldap.ILdapPasswordService? service)
+    {
+        public AccessGateway.Lldap.ILdapPasswordService? Service { get; } = service;
+    }
 
     /// <summary>Serviço de identidade da aceitação pública: conexão própria (papel agw_invite), distinta da API administrativa.</summary>
     public sealed class AcceptIdentity(IIdentityService service)
@@ -177,6 +186,16 @@ namespace AccessGateway.Admin.Api
             builder.Services.AddKeyedSingleton("accept", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.AcceptDatabase, "agw-admin-api-accept")); // aceitação pública (agw_invite)
             builder.Services.AddSingleton(sp => new InvitationAcceptanceReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")));
             builder.Services.AddSingleton(sp => new AcceptIdentity(new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")), sp.GetRequiredService<ICpfProtector>())));
+            builder.Services.AddSingleton(sp => new PasswordSetupStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")));
+            builder.Services.AddSingleton(sp =>
+            {
+                var c = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.PasswordSetup;
+                return new PasswordDirectory(!c.Configured ? null : new AccessGateway.Lldap.LdapPasswordClient(new AccessGateway.Lldap.LdapPasswordOptions
+                {
+                    Host = c.Host, Port = c.Port, BaseDn = c.BaseDn, UserName = c.UserName, Password = new AccessGateway.Lldap.FileSecretSource(c.PasswordFile),
+                    UseTls = c.UseTls, AllowInsecureTransport = c.AllowInsecureTransport, Timeout = TimeSpan.FromSeconds(c.TimeoutSeconds),
+                }));
+            });
             builder.Services.AddSingleton(sp => new InvitationStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write"))); // convites: gravação (agw_api)
             builder.Services.AddSingleton<IInvitationReader>(sp => new InvitationReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("read"))); // convites: leitura pela visão sem hash (agw_api_ro)
             builder.Services.AddSingleton(sp => new AdminIdempotencyStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")));
@@ -776,7 +795,7 @@ namespace AccessGateway.Admin.Api
                     page, pageSize, listed.TotalCount, totalPages));
             });
             // T09.7.2 — aceitação PÚBLICA de convite (anônima): consome o convite e cria a identidade na mesma transação. E-mail só do convite.
-            app.MapPost("/api/invitations/accept", async (HttpContext http, AcceptIdentity accept, InvitationAcceptanceReader reader, ILoggerFactory lf, CancellationToken ct) =>
+            app.MapPost("/api/invitations/accept", async (HttpContext http, AcceptIdentity accept, InvitationAcceptanceReader reader, IOptions<AdminApiOptions> options, ILoggerFactory lf, CancellationToken ct) =>
             {
                 http.Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
                 http.Response.Headers.Pragma = "no-cache";
@@ -840,7 +859,12 @@ namespace AccessGateway.Admin.Api
                 // evento de SISTEMA: origem explícita (aceitação de convite), vinculada ao convite; nunca atribuído ao administrador que o emitiu
                 var entry = AdminAuditEntry.TryCreate("system:invitation-acceptance", invitation.InvitationId.ToString("D"), AdminAuditOperation.AcceptInvitation, http.TraceIdentifier);
                 if (entry is null) return Problem(503, "unavailable", "Serviço temporariamente indisponível. O convite não foi consumido.");
-                var result = await accept.Service.CreateAsync(new CreateIdentityCommand(fullName, username, invitation.Email, cpf, phone), ct, entry, null, new InvitationConsumption(hash));
+                // T09.7.3: credencial de definição da senha (256 bits, agwp_), distinta do convite; só o hash vai ao banco e o valor só volta na resposta de sucesso
+                var setupRaw = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+                var setupToken = "agwp_" + Convert.ToBase64String(setupRaw).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                var setupHours = options.Value.PasswordSetup.ValidityHours;
+                var setupExpires = http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow().AddHours(setupHours);
+                var result = await accept.Service.CreateAsync(new CreateIdentityCommand(fullName, username, invitation.Email, cpf, phone), ct, entry, null, new InvitationConsumption(hash, new PasswordSetupGrant(System.Security.Cryptography.SHA256.HashData(setupRaw), setupHours)));
                 lf.CreateLogger("AdminApi").LogInformation("invitation-accept result={Result} outcome={Outcome}", result.Succeeded ? "Accepted" : result.Error, result.Outcome); // sem token, CPF, e-mail ou username
                 if (result.Error == ApplicationError.Conflict)
                 {
@@ -858,8 +882,9 @@ namespace AccessGateway.Admin.Api
                 if (result.Succeeded)
                 {
                     var v = result.Value;
-                    return Results.Json(new InvitationAcceptedResponse(v.PersonId, v.Username, v.Status.ToString(), "Pending", "PasswordSetupPending",
-                        "Cadastro recebido. O provisionamento no diretório está aguardando processamento e a definição de senha depende de uma etapa posterior do fluxo: a conta ainda NÃO pode ser usada para autenticar."), statusCode: 201);
+                    return Results.Json(new InvitationAcceptedResponse(v.PersonId, v.Username, v.Status.ToString(), "Pending", "SetInitialPassword",
+                        "Cadastro recebido. Guarde a credencial de senha: ela aparece só agora e permite definir a senha inicial (POST /api/invitations/set-password) assim que a conta for criada no diretório. A conta continua BLOQUEADA até a ativação administrativa.",
+                        setupToken, setupExpires), statusCode: 201);
                 }
 
                 return result.Error switch
@@ -883,6 +908,128 @@ namespace AccessGateway.Admin.Api
                     }, statusCode: 503, contentType: "application/problem+json"),
                     _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
                 };
+            }).AllowAnonymous().WithMetadata(new PublicRateLimitedMarker());
+            // T09.7.3 — definição PÚBLICA da senha inicial (anônima): a credencial de configuração (agwp_) autoriza uma única definição direto no LLDAP (Password Modify sobre LDAPS,
+            // conta gateway-pw). Não ativa a identidade, não libera acesso. Nunca registra a senha, o token ou o corpo.
+            app.MapPost("/api/invitations/set-password", async (HttpContext http, PasswordSetupStore store, PasswordDirectory directory, IOptions<AdminApiOptions> options, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                http.Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
+                http.Response.Headers.Pragma = "no-cache";
+                var log = lf.CreateLogger("AdminApi");
+                var cfg = options.Value.PasswordSetup;
+                IResult InvalidSetup() => Problem(400, "invalid-password-setup", "Autorização de senha inválida ou indisponível.");
+                IResult OutcomeUnknown() => Results.Json(new ProblemDetails
+                {
+                    Status = 503, Title = "Resultado desconhecido.", Type = "urn:accessgateway:problem:outcome-unknown",
+                    Detail = "Não foi possível confirmar se a senha foi definida. Não tente novamente: procure o suporte para concluir a configuração.",
+                }, statusCode: 503, contentType: "application/problem+json");
+                string? token = null, password = null;
+                try
+                {
+                    http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = 4 * 1024;
+                    using var doc = await System.Text.Json.JsonDocument.ParseAsync(http.Request.Body, cancellationToken: ct);
+                    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                    foreach (var p in doc.RootElement.EnumerateObject())
+                    {
+                        string? Str() => p.Value.ValueKind switch { System.Text.Json.JsonValueKind.String => p.Value.GetString(), System.Text.Json.JsonValueKind.Null => null, _ => "\u0000" };
+                        switch (p.Name)
+                        {
+                            case "token": token = Str(); break;
+                            case "password": password = Str(); break;
+                            default: return Problem(400, "forbidden-field", "Campo não permitido neste endpoint.");
+                        }
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                }
+
+                if (token is null || token.Length != 48 || !Regex.IsMatch(token, "^agwp_[A-Za-z0-9_-]{43}\\z", RegexOptions.CultureInvariant)) return InvalidSetup();
+                byte[] raw;
+                try
+                {
+                    raw = Convert.FromBase64String(token[5..].Replace('-', '+').Replace('_', '/') + "=");
+                }
+                catch (FormatException)
+                {
+                    return InvalidSetup();
+                }
+
+                if (raw.Length != 32) return InvalidSetup();
+
+                // política da senha ANTES de reservar a autorização: senha inválida não consome nem bloqueia o token
+                if (password is null || password.Length < cfg.MinPasswordLength || password.Length > cfg.MaxPasswordLength || password.Any(char.IsControl) || password != password.Trim())
+                {
+                    return Results.Json(new ProblemDetails
+                    {
+                        Status = 400, Title = "A senha não atende à política.", Type = "urn:accessgateway:problem:invalid-password",
+                        Extensions = { ["minLength"] = cfg.MinPasswordLength, ["maxLength"] = cfg.MaxPasswordLength },
+                    }, statusCode: 400, contentType: "application/problem+json");
+                }
+
+                if (directory.Service is not { } ldap) return Problem(503, "unavailable", "Serviço temporariamente indisponível. A autorização não foi consumida.");
+                var hash = System.Security.Cryptography.SHA256.HashData(raw);
+                PasswordSetupClaim claim;
+                try
+                {
+                    claim = await store.ClaimAsync(hash, ct);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    log.LogInformation("set-password result=StorageFailure");
+                    return Problem(503, "unavailable", "Serviço temporariamente indisponível. A autorização não foi consumida.");
+                }
+
+                if (claim.Kind == PasswordSetupClaimKind.Invalid) { log.LogInformation("set-password result=Invalid"); return InvalidSetup(); }
+                if (claim.Kind == PasswordSetupClaimKind.ProvisioningPending)
+                {
+                    log.LogInformation("set-password result=ProvisioningPending");
+                    http.Response.Headers.RetryAfter = "60";
+                    return Problem(409, "provisioning-pending", "A conta ainda está sendo preparada no diretório. Tente novamente em alguns minutos; a autorização não foi consumida.");
+                }
+
+                // A partir daqui a reserva (Applying) existe: o desfecho DEVE ser registrado, mesmo que o cliente desista (o token de cancelamento NÃO é usado).
+                var done = CancellationToken.None;
+                try
+                {
+                    await ldap.SetPasswordAsync(claim.Username, password, done);
+                }
+                catch (AccessGateway.Lldap.LldapException e) when (e.WriteOutcome != AccessGateway.Lldap.WriteOutcome.Unknown)
+                {
+                    log.LogWarning("set-password result=NotApplied kind={Kind}", e.Kind);
+                    try { await store.ReleaseAsync(claim.SetupId, "Ldap" + e.Kind, done); }
+                    catch (Exception) { log.LogError("set-password release-failed"); } // fica Applying e vence para reconciliação; nunca repete sozinho
+                    return e.Kind == AccessGateway.Lldap.LldapErrorKind.Rejected
+                        ? Problem(400, "password-rejected", "O diretório recusou a senha. Escolha outra; a autorização continua válida.")
+                        : Problem(503, "directory-unavailable", "O diretório está indisponível. A senha não foi definida; tente novamente mais tarde com a mesma autorização.");
+                }
+                catch (Exception e)
+                {
+                    // resultado desconhecido (falha depois do envio ou erro inesperado): não repete, não consome como sucesso, registra para reconciliação
+                    log.LogWarning("set-password result=OutcomeUnknown type={Type}", e is AccessGateway.Lldap.LldapException ? "Ldap" : e.GetType().Name);
+                    try { await store.MarkReconciliationAsync(claim.SetupId, "OutcomeUnknown", done); }
+                    catch (Exception) { log.LogError("set-password reconciliation-record-failed"); }
+                    return OutcomeUnknown();
+                }
+
+                var entry = AdminAuditEntry.TryCreate("system:password-setup", claim.PersonId.ToString("D"), AdminAuditOperation.SetPassword, http.TraceIdentifier);
+                try
+                {
+                    if (entry is null || !await store.CompleteAsync(claim.SetupId, entry, done)) throw new InvalidOperationException("not recorded");
+                }
+                catch (Exception)
+                {
+                    // o LLDAP confirmou, mas o registro falhou: a senha PODE estar definida e o estado local não prova isso — reconciliação, sem afirmar sucesso nem repetir
+                    log.LogError("set-password result=ConfirmedButNotRecorded");
+                    try { await store.MarkReconciliationAsync(claim.SetupId, "RecordFailed", done); }
+                    catch (Exception) { /* Applying vencido vira ReconciliationRequired na próxima consulta */ }
+                    return OutcomeUnknown();
+                }
+
+                log.LogInformation("set-password result=PasswordConfigured");
+                return Results.Json(new PasswordSetResponse(claim.PersonId, claim.Username, "PasswordConfigured", false,
+                    "Senha definida. A conta continua BLOQUEADA até a ativação administrativa; ainda não é possível autenticar."));
             }).AllowAnonymous().WithMetadata(new PublicRateLimitedMarker());
             return app;
         }
