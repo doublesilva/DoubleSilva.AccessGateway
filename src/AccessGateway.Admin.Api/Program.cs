@@ -1,6 +1,8 @@
 using System.Net.Mime;
 using AccessGateway.Admin.Api;
+using AccessGateway.Identity.Application;
 using AccessGateway.Identity.Persistence;
+using AccessGateway.Identity.Protection;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 
 using Microsoft.AspNetCore.Mvc;
@@ -21,6 +23,27 @@ namespace AccessGateway.Admin.Api
     public sealed record AdminUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion);
 
 
+    /// <summary>Entrada do cadastro. Todas as validações e normalizações são do domínio (nenhuma regra aqui).</summary>
+    public sealed record CreateUserRequest(string? FullName, string? Username, string? Email, string? Cpf, string? Phone)
+    {
+        public override string ToString() => "CreateUserRequest(***)";
+    }
+
+    /// <summary>Resposta do cadastro: os sete campos públicos + o estado do provisionamento. Nunca CPF, HMAC, cifra ou chave.</summary>
+    public sealed record CreatedUserResponse(Guid PersonId, string FullName, string Username, string Email, string? Phone, string Status, long IdentityVersion, string DirectoryProvisioning, string Message);
+
+    /// <summary>Carrega as chaves de CPF na partida: se estiverem ilegíveis/inválidas a API não sobe.</summary>
+    internal sealed class CpfKeyStartupCheck(IServiceProvider services) : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            _ = services.GetRequiredService<ICpfProtector>();
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     /// <summary>Marcador do assembly (ponto de apoio para testes em processo).</summary>
     public sealed class AdminApiMarker;
 
@@ -36,8 +59,17 @@ namespace AccessGateway.Admin.Api
             // Falha fechada: a validação roda na partida do host (ValidateOnStart); sem configuração válida o processo não escuta (nada de modo anônimo).
             builder.Services.AddOptions<AdminApiOptions>().Bind(builder.Configuration.GetSection(AdminApiOptions.Section)).ValidateOnStart();
 
-            builder.Services.AddSingleton(sp => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.Database));
-            builder.Services.AddSingleton<IAdminIdentityReader>(sp => new AdminIdentityReader(sp.GetRequiredService<NpgsqlDataSource>())); // leitura pela visão sem CPF; nenhum componente de CPF é registrado
+            // Dois caminhos INDEPENDENTES: leitura (GET) → agw_api_ro, sem CPF; escrita (POST) → agw_api + chaves de CPF.
+            builder.Services.AddKeyedSingleton("read", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.Database, "agw-admin-api"));
+            builder.Services.AddKeyedSingleton("write", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.WriteDatabase, "agw-admin-api-write"));
+            builder.Services.AddSingleton<IAdminIdentityReader>(sp => new AdminIdentityReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("read"))); // leitura pela visão sem CPF
+            builder.Services.AddSingleton<ICpfProtector>(sp =>
+            {
+                var c = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.Cpf;
+                return new CpfProtector(CpfKeyring.LoadFromFiles(new CpfKeyFiles(c.EncryptionKeysDirectory, c.ActiveKeyId, c.HmacKeyFile) { RequireRestrictedFileModes = c.RequireRestrictedFileModes }));
+            });
+            builder.Services.AddSingleton<IIdentityService>(sp => new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")), sp.GetRequiredService<ICpfProtector>()));
+            builder.Services.AddHostedService<CpfKeyStartupCheck>(); // chaves ilegíveis/inválidas impedem a partida (falha fechada)
 
             builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
             builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme).Configure<IOptions<AdminApiOptions>>((j, o) =>
@@ -100,7 +132,7 @@ namespace AccessGateway.Admin.Api
             app.UseAuthorization();
 
             app.MapGet("/health", () => Results.Json(new { status = "ok" })).AllowAnonymous();
-            app.MapGet("/health/ready", async (NpgsqlDataSource ds, CancellationToken ct) =>
+            app.MapGet("/health/ready", async ([FromKeyedServices("read")] NpgsqlDataSource ds, CancellationToken ct) =>
             {
                 try
                 {
@@ -122,6 +154,52 @@ namespace AccessGateway.Admin.Api
             });
             users.MapGet("/by-username/{username}", async (string username, IAdminIdentityReader svc, ILoggerFactory lf, CancellationToken ct)
                 => Respond(lf, "by-username", await svc.GetByUsernameAsync(username, ct)));
+            users.MapPost("", async (HttpContext http, IIdentityService svc, ILoggerFactory lf, CancellationToken ct) =>
+            {
+                CreateUserRequest? body;
+                try
+                {
+                    http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = 8 * 1024;
+                    body = await http.Request.ReadFromJsonAsync<CreateUserRequest>(ct);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    body = null; // JSON ilegível, tipo de conteúdo errado ou corpo grande demais
+                }
+
+                if (body is null) return Problem(400, "invalid-request", "Corpo da requisição inválido.");
+                var result = await svc.CreateAsync(new CreateIdentityCommand(body.FullName, body.Username, body.Email, body.Cpf, body.Phone), ct);
+                lf.CreateLogger("AdminApi").LogInformation("admin-create result={Result} outcome={Outcome}", result.Succeeded ? "Created" : result.Error, result.Outcome); // sem dado pessoal nem identificador
+                if (result.Succeeded)
+                {
+                    var v = result.Value;
+                    return Results.Created($"/api/admin/users/{v.PersonId}", new CreatedUserResponse(v.PersonId, v.FullName, v.Username, v.Email, v.Phone, v.Status.ToString(), v.Version,
+                        "Pending", "Identidade cadastrada. O provisionamento no diretório está pendente: o usuário ainda não está ativo nem apto a autenticar."));
+                }
+
+                return result.Error switch
+                {
+                    ApplicationError.Validation => Results.Json(new ProblemDetails
+                    {
+                        Status = 400, Title = "Dados inválidos.", Type = "urn:accessgateway:problem:validation",
+                        Extensions = { ["errors"] = result.ValidationErrors.Select(x => new { field = x.Field.ToString(), code = x.Code.ToString() }).ToArray() }, // campo + código, nunca o valor
+                    }, statusCode: 400, contentType: "application/problem+json"),
+                    ApplicationError.Conflict => Results.Json(new ProblemDetails
+                    {
+                        Status = 409, Title = "Username, e-mail ou CPF já cadastrado.", Type = "urn:accessgateway:problem:conflict",
+                        Extensions = { ["fields"] = result.ConflictFields.Select(x => x.ToString()).ToArray() },
+                    }, statusCode: 409, contentType: "application/problem+json"),
+                    ApplicationError.CryptoFailure => Problem(503, "crypto-unavailable", "Proteção de dados indisponível. Nada foi gravado."),
+                    ApplicationError.StorageFailure when result.Outcome == StorageOutcome.NotApplied => Problem(503, "unavailable", "Serviço temporariamente indisponível. Nada foi gravado."),
+                    ApplicationError.StorageFailure => Results.Json(new ProblemDetails
+                    {
+                        Status = 503, Title = "Resultado do cadastro desconhecido.", Type = "urn:accessgateway:problem:outcome-unknown",
+                        Detail = "O cadastro pode ou não ter sido gravado. Não repita às cegas: consulte por username (GET /api/admin/users/by-username/{username}) para reconciliar.",
+                        Extensions = { ["outcome"] = "unknown" },
+                    }, statusCode: 503, contentType: "application/problem+json"),
+                    _ => Problem(503, "unavailable", "Serviço temporariamente indisponível."),
+                };
+            });
             return app;
         }
 
@@ -153,11 +231,11 @@ namespace AccessGateway.Admin.Api
             return ctx.Response.WriteAsJsonAsync(new ProblemDetails { Status = status, Title = title, Type = $"urn:accessgateway:problem:{code}" }, options: null, contentType: "application/problem+json");
         }
 
-        private static NpgsqlDataSource CreateDataSource(AdminApiOptions.DatabaseOptions db)
+        private static NpgsqlDataSource CreateDataSource(AdminApiOptions.DatabaseOptions db, string applicationName)
         {
             var csb = new NpgsqlConnectionStringBuilder
             {
-                Host = db.Host, Port = db.Port, Database = db.Name, Username = db.Username, ApplicationName = "agw-admin-api", Pooling = true, MaxPoolSize = 8, Timeout = 10, CommandTimeout = 15,
+                Host = db.Host, Port = db.Port, Database = db.Name, Username = db.Username, ApplicationName = applicationName, Pooling = true, MaxPoolSize = 8, Timeout = 10, CommandTimeout = 15,
                 SslMode = Enum.Parse<SslMode>(db.SslMode, ignoreCase: true), GssEncryptionMode = GssEncryptionMode.Disable,
             };
             var b = new NpgsqlDataSourceBuilder(csb.ConnectionString);

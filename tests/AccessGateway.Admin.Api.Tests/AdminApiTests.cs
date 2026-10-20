@@ -48,6 +48,7 @@ public sealed class AdminApiFixture : IAsyncLifetime
     }
 }
 
+[Collection("api-lab")] // papéis do PostgreSQL são globais no cluster: as classes que os configuram não rodam em paralelo
 public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
 {
     private string ById => $"/api/admin/users/{f.Lab.PersonId}";
@@ -283,6 +284,14 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
             ["usuario do worker"] = c => c["AdminApi:Database:Username"] = "agw_worker",
             ["sem arquivo de senha"] = c => c["AdminApi:Database:PasswordFile"] = "/nao/existe.pw",
             ["sem banco"] = c => c.Remove("AdminApi:Database:Name"),
+            ["escrita com o papel de leitura"] = c => c["AdminApi:WriteDatabase:Username"] = "agw_api_ro",
+            ["leitura com o papel de escrita"] = c => c["AdminApi:Database:Username"] = "agw_api",
+            ["mesmo arquivo de senha nos dois papeis"] = c => c["AdminApi:WriteDatabase:PasswordFile"] = c["AdminApi:Database:PasswordFile"],
+            ["sem conexao de escrita"] = c => c.Remove("AdminApi:WriteDatabase:Host"),
+            ["sem diretorio de chaves de CPF"] = c => c["AdminApi:Cpf:EncryptionKeysDirectory"] = "/nao/existe",
+            ["chave ativa invalida"] = c => c["AdminApi:Cpf:ActiveKeyId"] = "../x",
+            ["chave ativa inexistente no diretorio"] = c => c["AdminApi:Cpf:ActiveKeyId"] = "k9",
+            ["sem chave HMAC"] = c => c["AdminApi:Cpf:HmacKeyFile"] = "/nao/existe.key",
         };
         foreach (var (name, mutate) in cases)
         {
@@ -349,10 +358,10 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
     }
 
     [Fact]
-    public void A_API_nao_referencia_aplicacao_protecao_de_CPF_provisionamento_LLDAP_nem_worker()
+    public void A_API_nao_referencia_provisionamento_LLDAP_nem_worker()
     {
         var refs = typeof(AdminApiApp).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-        Assert.DoesNotContain(refs, n => n.Contains("Lldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase) || n.EndsWith("Identity.Application", StringComparison.Ordinal) || n.Contains("Protection", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(refs, n => n.Contains("Lldap", StringComparison.OrdinalIgnoreCase) || n.Contains("Provisioning", StringComparison.OrdinalIgnoreCase) || n.Contains("Worker", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

@@ -10,11 +10,20 @@ public sealed class AdminApiOptions
     /// <summary>Papel do banco da API de consulta (único aceito): leitura apenas, sem CPF (T09.6.2).</summary>
     public const string RequiredDatabaseRole = "agw_api_ro";
 
+    /// <summary>Papel do banco do caminho de ESCRITA (POST): lê/grava identidades e registra intenções; nunca usado pelos GET.</summary>
+    public const string WriteDatabaseRole = "agw_api";
+
     public TokenOptions Authentication { get; set; } = new();
 
     public PolicyOptions Authorization { get; set; } = new();
 
     public DatabaseOptions Database { get; set; } = new();
+
+    /// <summary>Conexão de escrita (agw_api), com arquivo de senha PRÓPRIO.</summary>
+    public DatabaseOptions WriteDatabase { get; set; } = new();
+
+    /// <summary>Chaves de CPF (arquivos protegidos): carregadas só para o caminho de escrita.</summary>
+    public CpfOptions Cpf { get; set; } = new();
 
     public sealed class TokenOptions
     {
@@ -44,6 +53,18 @@ public sealed class AdminApiOptions
 
         /// <summary>Nome da claim com os grupos no token de acesso.</summary>
         public string GroupsClaim { get; set; } = "groups";
+    }
+
+    public sealed class CpfOptions
+    {
+        public string EncryptionKeysDirectory { get; set; } = "";
+
+        public string ActiveKeyId { get; set; } = "";
+
+        public string HmacKeyFile { get; set; } = "";
+
+        /// <summary>Em Unix, recusa chave com permissão para grupo/outros (padrão). Só desligar com secrets montados por contêiner isolado.</summary>
+        public bool RequireRestrictedFileModes { get; set; } = true;
     }
 
     public sealed class DatabaseOptions
@@ -81,16 +102,28 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
         else if (string.Equals(z.AdminGroup, "home-admin", StringComparison.OrdinalIgnoreCase)) errors.Add("Authorization:AdminGroup não pode ser home-admin (administração do Gateway é separada)");
         if (string.IsNullOrWhiteSpace(z.GroupsClaim)) errors.Add("Authorization:GroupsClaim é obrigatório");
 
-        var d = o.Database;
-        if (string.IsNullOrWhiteSpace(d.Host)) errors.Add("Database:Host é obrigatório");
-        if (d.Port is < 1 or > 65535) errors.Add("Database:Port inválido");
-        if (string.IsNullOrWhiteSpace(d.Name)) errors.Add("Database:Name é obrigatório");
-        if (d.Username != AdminApiOptions.RequiredDatabaseRole) errors.Add($"Database:Username deve ser {AdminApiOptions.RequiredDatabaseRole}");
-        if (string.IsNullOrWhiteSpace(d.PasswordFile)) errors.Add("Database:PasswordFile é obrigatório");
-        else if (!File.Exists(d.PasswordFile)) errors.Add("Database:PasswordFile não existe");
-        else if (new FileInfo(d.PasswordFile).Length == 0) errors.Add("Database:PasswordFile está vazio");
-        if (!Enum.TryParse<Npgsql.SslMode>(d.SslMode, true, out _)) errors.Add("Database:SslMode inválido");
+        Db("Database", o.Database, AdminApiOptions.RequiredDatabaseRole);
+        Db("WriteDatabase", o.WriteDatabase, AdminApiOptions.WriteDatabaseRole);
+        if (!string.IsNullOrWhiteSpace(o.Database.PasswordFile) && string.Equals(Path.GetFullPath(o.Database.PasswordFile), Path.GetFullPath(string.IsNullOrWhiteSpace(o.WriteDatabase.PasswordFile) ? "." : o.WriteDatabase.PasswordFile), StringComparison.Ordinal))
+            errors.Add("Database e WriteDatabase devem usar arquivos de senha distintos");
+
+        var c = o.Cpf; // chaves de CPF: SOMENTE para o caminho de escrita
+        if (string.IsNullOrWhiteSpace(c.EncryptionKeysDirectory) || !Directory.Exists(c.EncryptionKeysDirectory)) errors.Add("Cpf:EncryptionKeysDirectory ausente ou inexistente");
+        if (!AccessGateway.Identity.Protection.CpfKeyring.IsValidKeyId(c.ActiveKeyId)) errors.Add("Cpf:ActiveKeyId inválido");
+        if (string.IsNullOrWhiteSpace(c.HmacKeyFile) || !File.Exists(c.HmacKeyFile)) errors.Add("Cpf:HmacKeyFile ausente ou inexistente");
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
+
+        void Db(string section, AdminApiOptions.DatabaseOptions d, string role)
+        {
+            if (string.IsNullOrWhiteSpace(d.Host)) errors.Add($"{section}:Host é obrigatório");
+            if (d.Port is < 1 or > 65535) errors.Add($"{section}:Port inválido");
+            if (string.IsNullOrWhiteSpace(d.Name)) errors.Add($"{section}:Name é obrigatório");
+            if (d.Username != role) errors.Add($"{section}:Username deve ser {role}");
+            if (string.IsNullOrWhiteSpace(d.PasswordFile)) errors.Add($"{section}:PasswordFile é obrigatório");
+            else if (!File.Exists(d.PasswordFile)) errors.Add($"{section}:PasswordFile não existe");
+            else if (new FileInfo(d.PasswordFile).Length == 0) errors.Add($"{section}:PasswordFile está vazio");
+            if (!Enum.TryParse<Npgsql.SslMode>(d.SslMode, true, out _)) errors.Add($"{section}:SslMode inválido");
+        }
     }
 }

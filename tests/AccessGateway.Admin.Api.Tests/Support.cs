@@ -40,7 +40,8 @@ internal static class LabEnv
     public const string OtherAudience = "other-api";
     public const string PortalClient = "gateway-admin-portal";
     public const string OtherClient = "other-app";
-    public const string RolePassword = "Lab-roles-pw-0001"; // fictícia
+    public const string RolePassword = "Lab-roles-pw-0001"; // fictícia (agw_api_ro)
+    public const string WritePassword = "Lab-write-pw-0002"; // fictícia (agw_api)
 
     public static string AutheliaUrl => Environment.GetEnvironmentVariable("AUTHELIA_URL")!;
 
@@ -173,7 +174,13 @@ internal sealed class ApiFactory : WebApplicationFactory<AdminApiMarker>
 {
     private readonly Dictionary<string, string?> _config;
 
-    public ApiFactory(Dictionary<string, string?> config) => _config = config;
+    private readonly Action<IServiceCollection>? _services;
+
+    public ApiFactory(Dictionary<string, string?> config, Action<IServiceCollection>? services = null)
+    {
+        _config = config;
+        _services = services;
+    }
 
     public CaptureLoggerProvider Logs { get; } = new();
 
@@ -183,7 +190,11 @@ internal sealed class ApiFactory : WebApplicationFactory<AdminApiMarker>
         builder.UseEnvironment("Production");
         builder.ConfigureAppConfiguration(c => c.AddInMemoryCollection(_config));
         builder.ConfigureLogging(l => l.AddProvider(Logs));
-        builder.ConfigureTestServices(s => s.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, o => o.BackchannelHttpHandler = new AutheliaForwardingHandler()));
+        builder.ConfigureTestServices(s =>
+        {
+            s.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, o => o.BackchannelHttpHandler = new AutheliaForwardingHandler());
+            _services?.Invoke(s);
+        });
     }
 }
 
@@ -208,6 +219,10 @@ internal sealed class ApiLab : IAsyncDisposable
 
     public Guid PersonIdNoPhone { get; private set; }
 
+    public CpfProtector Protector { get; private init; } = null!;
+
+    public string WritePasswordFile => Path.Combine(_dir, "agw_api.pw");
+
     public string Host { get; private init; } = "";
 
     public string DatabaseName => _name;
@@ -226,18 +241,27 @@ internal sealed class ApiLab : IAsyncDisposable
         var owner = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(admin) { Database = name }.ConnectionString);
         await IdentityDatabase.MigrateAsync(owner);
         await Exec(new NpgsqlConnectionStringBuilder(admin) { Database = name }.ConnectionString, ReadSql("identity-roles.sql"));
-        await Exec(admin, $"ALTER ROLE agw_api_ro LOGIN PASSWORD '{LabEnv.RolePassword}'"); // papéis são globais no cluster: a senha é do laboratório descartável
+        await Exec(admin, $"ALTER ROLE agw_api_ro LOGIN PASSWORD '{LabEnv.RolePassword}'"); // papéis são globais no cluster: as senhas são do laboratório descartável
+        await Exec(admin, $"ALTER ROLE agw_api LOGIN PASSWORD '{LabEnv.WritePassword}'");
         var dir = Directory.CreateTempSubdirectory("adminapi").FullName;
         await File.WriteAllTextAsync(Path.Combine(dir, "agw_api_ro.pw"), LabEnv.RolePassword);
+        await File.WriteAllTextAsync(Path.Combine(dir, "agw_api.pw"), LabEnv.WritePassword);
 
-        var keys = new Dictionary<string, byte[]> { ["k1"] = Enumerable.Range(0, 32).Select(n => (byte)(n * 5 + 7)).ToArray() };
-        var service = new IdentityService(new IdentityStore(owner), new CpfProtector(CpfKeyring.Create(keys, "k1", Enumerable.Range(0, 32).Select(n => (byte)(n * 11 + 3)).ToArray())));
+        // chaves de CPF FICTÍCIAS em arquivos (modo 600, como exige o carregador); as mesmas semeiam os dados e são usadas pela API de escrita
+        var encKey = Enumerable.Range(0, 32).Select(n => (byte)(n * 5 + 7)).ToArray();
+        var hmacKey = Enumerable.Range(0, 32).Select(n => (byte)(n * 11 + 3)).ToArray();
+        Directory.CreateDirectory(Path.Combine(dir, "cpf"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "cpf", "k1.key"), Convert.ToBase64String(encKey));
+        await File.WriteAllTextAsync(Path.Combine(dir, "cpf-hmac.key"), Convert.ToBase64String(hmacKey));
+        if (!OperatingSystem.IsWindows()) foreach (var p in new[] { Path.Combine(dir, "cpf", "k1.key"), Path.Combine(dir, "cpf-hmac.key") }) File.SetUnixFileMode(p, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        var protector = new CpfProtector(CpfKeyring.Create(new Dictionary<string, byte[]> { ["k1"] = encKey }, "k1", hmacKey));
+        var service = new IdentityService(new IdentityStore(owner), protector);
         var created = await service.CreateAsync(new CreateIdentityCommand("Maria de Souza Ficticia", "maria.souza", "maria.souza@example.test", SeededCpf, "(51) 99999-0001"));
         if (!created.Succeeded) throw new InvalidOperationException($"semeadura falhou: {created.Error}");
         var second = await service.CreateAsync(new CreateIdentityCommand("Joao Sem Telefone", "joao.semfone", "joao.semfone@example.test", "11144477735", null));
         if (!second.Succeeded) throw new InvalidOperationException($"semeadura falhou: {second.Error}");
         await owner.DisposeAsync();
-        return new ApiLab(admin, name, dir, created.Value.PersonId) { Host = host, PersonIdNoPhone = second.Value.PersonId };
+        return new ApiLab(admin, name, dir, created.Value.PersonId) { Host = host, PersonIdNoPhone = second.Value.PersonId, Protector = protector };
     }
 
     public Dictionary<string, string?> Config(string? host = null, int? port = null, string? username = null) => new()
@@ -253,9 +277,18 @@ internal sealed class ApiLab : IAsyncDisposable
         ["AdminApi:Database:Username"] = username ?? "agw_api_ro",
         ["AdminApi:Database:PasswordFile"] = PasswordFile,
         ["AdminApi:Database:SslMode"] = "Disable", // PostgreSQL descartável da rede interna (sem TLS)
+        ["AdminApi:WriteDatabase:Host"] = host ?? Host,
+        ["AdminApi:WriteDatabase:Port"] = (port ?? 5432).ToString(),
+        ["AdminApi:WriteDatabase:Name"] = _name,
+        ["AdminApi:WriteDatabase:Username"] = "agw_api",
+        ["AdminApi:WriteDatabase:PasswordFile"] = WritePasswordFile,
+        ["AdminApi:WriteDatabase:SslMode"] = "Disable",
+        ["AdminApi:Cpf:EncryptionKeysDirectory"] = Path.Combine(_dir, "cpf"),
+        ["AdminApi:Cpf:ActiveKeyId"] = "k1",
+        ["AdminApi:Cpf:HmacKeyFile"] = Path.Combine(_dir, "cpf-hmac.key"),
     };
 
-    public ApiFactory Factory(Dictionary<string, string?>? config = null) => new(config ?? Config());
+    public ApiFactory Factory(Dictionary<string, string?>? config = null, Action<IServiceCollection>? services = null) => new(config ?? Config(), services);
 
     private static string ReadSql(string name)
     {

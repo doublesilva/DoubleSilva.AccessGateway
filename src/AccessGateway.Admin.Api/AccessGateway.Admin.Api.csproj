@@ -18,6 +18,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\AccessGateway.Identity.Persistence\AccessGateway.Identity.Persistence.csproj" />
+    <!-- T09.6.3: só o caminho de ESCRITA (POST) usa IIdentityService e as chaves de CPF; os GET seguem em IAdminIdentityReader (agw_api_ro) -->
+    <ProjectReference Include="..\AccessGateway.Identity.Application\AccessGateway.Identity.Application.csproj" />
   </ItemGroup>
 
 </Project>
