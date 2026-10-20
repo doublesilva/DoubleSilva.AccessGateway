@@ -1,0 +1,96 @@
+using Microsoft.Extensions.Options;
+
+namespace AccessGateway.Admin.Api;
+
+/// <summary>Seção <c>AdminApi</c>. Sem valores padrão que abram acesso: o que falta ou é inválido impede a API de iniciar (falha fechada).</summary>
+public sealed class AdminApiOptions
+{
+    public const string Section = "AdminApi";
+
+    /// <summary>Papel do banco da API (único aceito).</summary>
+    public const string RequiredDatabaseRole = "agw_api";
+
+    public TokenOptions Authentication { get; set; } = new();
+
+    public PolicyOptions Authorization { get; set; } = new();
+
+    public DatabaseOptions Database { get; set; } = new();
+
+    public sealed class TokenOptions
+    {
+        /// <summary>Emissor (issuer) exato dos tokens, por exemplo a URL pública do Authelia. HTTPS obrigatório.</summary>
+        public string Issuer { get; set; } = "";
+
+        /// <summary>Audiência EXCLUSIVA desta API. Tokens de outros clientes/APIs não a contêm e são recusados.</summary>
+        public string Audience { get; set; } = "";
+
+        /// <summary>Endereço dos metadados OIDC (para obter as chaves de assinatura). Padrão: <c>{Issuer}/.well-known/openid-configuration</c>.</summary>
+        public string? MetadataAddress { get; set; }
+
+        /// <summary>Exige HTTPS nos metadados. Só pode ser <c>false</c> com <see cref="AllowInsecureMetadata"/> (laboratório).</summary>
+        public bool RequireHttpsMetadata { get; set; } = true;
+
+        /// <summary>Confirmação explícita e separada para aceitar metadados sem HTTPS (rede de laboratório). Nunca em produção.</summary>
+        public bool AllowInsecureMetadata { get; set; }
+
+        /// <summary>Tolerância de relógio (0–120 s).</summary>
+        public int ClockSkewSeconds { get; set; } = 30;
+    }
+
+    public sealed class PolicyOptions
+    {
+        /// <summary>Grupo que concede a política <c>AccessGateway.Admin</c>. Deliberadamente NÃO é <c>home-admin</c>.</summary>
+        public string AdminGroup { get; set; } = "gateway-admin";
+
+        /// <summary>Nome da claim com os grupos no token de acesso.</summary>
+        public string GroupsClaim { get; set; } = "groups";
+    }
+
+    public sealed class DatabaseOptions
+    {
+        public string Host { get; set; } = "";
+
+        public int Port { get; set; } = 5432;
+
+        public string Name { get; set; } = "";
+
+        public string Username { get; set; } = "";
+
+        /// <summary>Arquivo protegido com a senha do papel (relido a cada nova conexão). A senha nunca fica em configuração, cadeia de conexão ou log.</summary>
+        public string PasswordFile { get; set; } = "";
+
+        public string SslMode { get; set; } = "VerifyFull";
+    }
+}
+
+public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
+{
+    public ValidateOptionsResult Validate(string? name, AdminApiOptions o)
+    {
+        var errors = new List<string>(); // só nomes de campos: nunca valores
+        var a = o.Authentication;
+        if (!Uri.TryCreate(a.Issuer, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps) errors.Add("Authentication:Issuer deve ser uma URL https");
+        if (string.IsNullOrWhiteSpace(a.Audience)) errors.Add("Authentication:Audience é obrigatório");
+        if (a.MetadataAddress is not null && !Uri.TryCreate(a.MetadataAddress, UriKind.Absolute, out _)) errors.Add("Authentication:MetadataAddress inválido");
+        if (!a.RequireHttpsMetadata && !a.AllowInsecureMetadata) errors.Add("Authentication:RequireHttpsMetadata=false exige AllowInsecureMetadata=true (apenas laboratório)");
+        if (a.RequireHttpsMetadata && !(a.MetadataAddress is null || a.MetadataAddress.StartsWith("https://", StringComparison.Ordinal))) errors.Add("Authentication:MetadataAddress deve ser https");
+        if (a.ClockSkewSeconds is < 0 or > 120) errors.Add("Authentication:ClockSkewSeconds fora de 0–120");
+
+        var z = o.Authorization;
+        if (string.IsNullOrWhiteSpace(z.AdminGroup)) errors.Add("Authorization:AdminGroup é obrigatório");
+        else if (string.Equals(z.AdminGroup, "home-admin", StringComparison.OrdinalIgnoreCase)) errors.Add("Authorization:AdminGroup não pode ser home-admin (administração do Gateway é separada)");
+        if (string.IsNullOrWhiteSpace(z.GroupsClaim)) errors.Add("Authorization:GroupsClaim é obrigatório");
+
+        var d = o.Database;
+        if (string.IsNullOrWhiteSpace(d.Host)) errors.Add("Database:Host é obrigatório");
+        if (d.Port is < 1 or > 65535) errors.Add("Database:Port inválido");
+        if (string.IsNullOrWhiteSpace(d.Name)) errors.Add("Database:Name é obrigatório");
+        if (d.Username != AdminApiOptions.RequiredDatabaseRole) errors.Add($"Database:Username deve ser {AdminApiOptions.RequiredDatabaseRole}");
+        if (string.IsNullOrWhiteSpace(d.PasswordFile)) errors.Add("Database:PasswordFile é obrigatório");
+        else if (!File.Exists(d.PasswordFile)) errors.Add("Database:PasswordFile não existe");
+        else if (new FileInfo(d.PasswordFile).Length == 0) errors.Add("Database:PasswordFile está vazio");
+        if (!Enum.TryParse<Npgsql.SslMode>(d.SslMode, true, out _)) errors.Add("Database:SslMode inválido");
+
+        return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
+    }
+}

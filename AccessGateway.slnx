@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/AccessGateway.Identity/AccessGateway.Identity.csproj" />
+    <Project Path="src/AccessGateway.Admin.Api/AccessGateway.Admin.Api.csproj" />
     <Project Path="src/AccessGateway.Identity.Application/AccessGateway.Identity.Application.csproj" />
     <Project Path="src/AccessGateway.Identity.Persistence/AccessGateway.Identity.Persistence.csproj" />
     <Project Path="src/AccessGateway.Identity.Provisioning/AccessGateway.Identity.Provisioning.csproj" />
@@ -10,6 +11,7 @@
     <Project Path="src/AccessGateway.Users/AccessGateway.Users.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/AccessGateway.Admin.Api.Tests/AccessGateway.Admin.Api.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.Tests/AccessGateway.Identity.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.Application.Tests/AccessGateway.Identity.Application.Tests.csproj" />
     <Project Path="tests/AccessGateway.Identity.Persistence.Tests/AccessGateway.Identity.Persistence.Tests.csproj" />
