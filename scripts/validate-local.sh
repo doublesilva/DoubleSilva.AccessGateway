@@ -692,6 +692,7 @@ check_lint() {
       infra/restore-drill/restore-drill.sh infra/lldap-monitor/install.sh infra/lldap-monitor/lldap-health-push \
       tests/deploy-homeautomation/*.sh infra/deploy-homeautomation/install.sh \
       infra/accessgateway-status-sync/accessgateway-status-sync infra/accessgateway-status-sync/install.sh \
+      deploy/server/deploy-accessgateway deploy/server/install-deploy-infra.sh tests/deploy-server/*.sh \
       infra/home-server-backup/backup-home-server infra/home-server-backup/tests/*.sh \
       > "$TMP/shellcheck.out" 2>&1; then
     ok "shellcheck (scripts, infra e testes)"
