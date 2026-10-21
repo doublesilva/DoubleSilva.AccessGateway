@@ -137,6 +137,46 @@ internal sealed class AdminAuditEventRecord
     public bool ConfirmedChange { get; set; }
 
     public Guid? InvitationId { get; set; }
+
+    public Guid? ApplicationId { get; set; }
+}
+
+/// <summary>Aplicação do catálogo (T09.9.1). Registro de AUTORIZAÇÃO: sem cliente OIDC, segredo, redirecionamento nem grupo do diretório.</summary>
+internal sealed class ApplicationRecord
+{
+    public Guid Id { get; set; }
+
+    public string Key { get; set; } = "";
+
+    public string Name { get; set; } = "";
+
+    public string? Description { get; set; }
+
+    public bool IsEnabled { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public long Version { get; set; }
+}
+
+/// <summary>Vínculo identidade × aplicação (T09.9.1). A ausência da linha é a ausência de permissão.</summary>
+internal sealed class ApplicationAccessRecord
+{
+    public Guid Id { get; set; }
+
+    public Guid PersonId { get; set; }
+
+    public Guid ApplicationId { get; set; }
+
+    public string AccessLevel { get; set; } = "";
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public long Version { get; set; }
 }
 
 /// <summary>Linha de <c>identity.provisioning_operations</c>: intenção durável de sincronizar uma identidade com o diretório. Sem dados pessoais nem segredos.</summary>
@@ -187,6 +227,10 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
 
     public DbSet<InvitationRecord> Invitations => Set<InvitationRecord>();
 
+    public DbSet<ApplicationRecord> Applications => Set<ApplicationRecord>();
+
+    public DbSet<ApplicationAccessRecord> ApplicationAccesses => Set<ApplicationAccessRecord>();
+
     public DbSet<PasswordSetupRecord> PasswordSetups => Set<PasswordSetupRecord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -232,7 +276,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             // Sem chave estrangeira: o evento de uma tentativa pode se referir a identidade inexistente, e a auditoria não pode depender da linha auditada.
             e.ToTable("admin_audit_events", t =>
             {
-                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation')");
+                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation', 'CreateApplication', 'UpdateApplication', 'GrantApplicationAccess', 'ChangeApplicationAccess', 'RevokeApplicationAccess')");
                 t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                 t.HasCheckConstraint("ck_admin_audit_confirmed", "(result = 'Succeeded') = confirmed_change"); // Succeeded só junto da alteração confirmada; tentativas nunca
                 t.HasCheckConstraint("ck_admin_audit_actor", "actor_issuer ~ '^[\x21-\x7E]+$' AND actor_subject ~ '^[\x21-\x7E]+$' AND correlation_id ~ '^[\x21-\x7E]+$'");
@@ -244,12 +288,14 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.Property(x => x.ActorIssuer).HasColumnName("actor_issuer").HasMaxLength(256).IsRequired();
             e.Property(x => x.ActorSubject).HasColumnName("actor_subject").HasMaxLength(256).IsRequired();
             e.Property(x => x.PersonId).HasColumnName("person_id");
-            e.Property(x => x.Operation).HasColumnName("operation").HasMaxLength(16).IsRequired();
+            e.Property(x => x.Operation).HasColumnName("operation").HasMaxLength(32).IsRequired();
             e.Property(x => x.Result).HasColumnName("result").HasMaxLength(24).IsRequired();
             e.Property(x => x.CorrelationId).HasColumnName("correlation_id").HasMaxLength(256).IsRequired();
             e.Property(x => x.ErrorCode).HasColumnName("error_code").HasMaxLength(64);
             e.Property(x => x.ConfirmedChange).HasColumnName("confirmed_change");
             e.Property(x => x.InvitationId).HasColumnName("invitation_id");
+            e.Property(x => x.ApplicationId).HasColumnName("application_id");
+            e.HasIndex(x => x.ApplicationId).HasDatabaseName("ix_admin_audit_application");
             e.HasIndex(x => x.InvitationId).HasDatabaseName("ix_admin_audit_invitation");
             e.HasIndex(x => new { x.PersonId, x.OccurredAt }).HasDatabaseName("ix_admin_audit_person_time");
             e.HasIndex(x => new { x.ActorIssuer, x.ActorSubject, x.OccurredAt }).HasDatabaseName("ix_admin_audit_actor_time");
@@ -278,6 +324,48 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.HasIndex(x => x.PersonId).IsUnique().HasDatabaseName("ux_admin_idem_person_id");
             e.HasIndex(x => x.ActorId).HasDatabaseName("ix_admin_idem_actor");
             e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_admin_idem_identity");
+        });
+
+        modelBuilder.Entity<ApplicationRecord>(e =>
+        {
+            e.ToTable("applications", t =>
+            {
+                t.HasCheckConstraint("ck_applications_key", "key ~ '^[a-z][a-z0-9-]{1,31}$' AND key !~ '(--|-$)'");
+                t.HasCheckConstraint("ck_applications_name", "char_length(name) BETWEEN 1 AND 100 AND name = btrim(name)");
+                t.HasCheckConstraint("ck_applications_description", "description IS NULL OR (char_length(description) BETWEEN 1 AND 500 AND description = btrim(description))");
+                t.HasCheckConstraint("ck_applications_version", "version >= 1");
+            });
+            e.HasKey(x => x.Id).HasName("pk_applications");
+            e.Property(x => x.Id).HasColumnName("application_id").ValueGeneratedNever();
+            e.Property(x => x.Key).HasColumnName("key").HasMaxLength(32).IsRequired();
+            e.Property(x => x.Name).HasColumnName("name").HasMaxLength(100).IsRequired();
+            e.Property(x => x.Description).HasColumnName("description").HasMaxLength(500);
+            e.Property(x => x.IsEnabled).HasColumnName("is_enabled");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("now()");
+            e.Property(x => x.Version).HasColumnName("version").HasDefaultValue(1L);
+            e.HasIndex(x => x.Key).IsUnique().HasDatabaseName("ux_applications_key");
+        });
+
+        modelBuilder.Entity<ApplicationAccessRecord>(e =>
+        {
+            e.ToTable("application_accesses", t =>
+            {
+                t.HasCheckConstraint("ck_application_accesses_level", "access_level IN ('User', 'Admin')");
+                t.HasCheckConstraint("ck_application_accesses_version", "version >= 1");
+            });
+            e.HasKey(x => x.Id).HasName("pk_application_accesses");
+            e.Property(x => x.Id).HasColumnName("access_id").ValueGeneratedNever();
+            e.Property(x => x.PersonId).HasColumnName("person_id").IsRequired();
+            e.Property(x => x.ApplicationId).HasColumnName("application_id").IsRequired();
+            e.Property(x => x.AccessLevel).HasColumnName("access_level").HasMaxLength(8).IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("now()");
+            e.Property(x => x.Version).HasColumnName("version").HasDefaultValue(1L);
+            e.HasIndex(x => new { x.PersonId, x.ApplicationId }).IsUnique().HasDatabaseName("ux_application_accesses_person_application");
+            e.HasIndex(x => x.ApplicationId).HasDatabaseName("ix_application_accesses_application");
+            e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_application_accesses_identity");
+            e.HasOne<ApplicationRecord>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_application_accesses_application");
         });
 
         modelBuilder.Entity<PasswordSetupRecord>(e =>

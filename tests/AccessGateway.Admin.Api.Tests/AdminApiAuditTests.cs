@@ -409,7 +409,7 @@ public class AdminApiAuditTests(CreateFixture f) : IClassFixture<CreateFixture>
         var dump = (string)(await cmd.ExecuteScalarAsync())!;
         foreach (var secret in new[] { cpf, "Nome Para Auditoria", "Outro Nome", username, "outro.mail", "@example.test", "94444", f.AdminToken, f.OwnerToken, LabEnv.RolePassword, LabEnv.WritePassword, "Host=", "Password", "eyJ" })
             Assert.DoesNotContain(secret, dump);
-        Assert.Equal(["event_id", "occurred_at", "actor_issuer", "actor_subject", "person_id", "operation", "result", "correlation_id", "error_code", "confirmed_change", "invitation_id"],
+        Assert.Equal(["event_id", "occurred_at", "actor_issuer", "actor_subject", "person_id", "operation", "result", "correlation_id", "error_code", "confirmed_change", "invitation_id", "application_id"],
             await Strings("SELECT column_name FROM information_schema.columns WHERE table_schema='identity' AND table_name='admin_audit_events' ORDER BY ordinal_position"));
     }
 

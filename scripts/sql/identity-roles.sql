@@ -116,3 +116,11 @@ GRANT UPDATE (consumed_at, consumed_person_id) ON identity.invitations TO agw_in
 GRANT SELECT (setup_id, person_id, token_hash, created_at, expires_at, state, claimed_at, configured_at, reconciliation_at, attempts, last_code) ON identity.password_setups TO agw_invite;
 GRANT INSERT (setup_id, person_id, token_hash, expires_at) ON identity.password_setups TO agw_invite;
 GRANT UPDATE (state, claimed_at, configured_at, reconciliation_at, attempts, last_code) ON identity.password_setups TO agw_invite;
+-- T09.9.1: catálogo de aplicações e vínculos de acesso. agw_api escreve (catálogo: INSERT e UPDATE só de nome/descrição/habilitada/versão, SEM DELETE; vínculos: INSERT, UPDATE só do nível e
+-- DELETE para revogar — o histórico fica na auditoria). Chave, ids e criação são imutáveis (gatilhos). agw_api_ro só lê. Nenhum outro papel (worker, monitor, aceitação, PUBLIC) tem acesso.
+GRANT SELECT, INSERT ON identity.applications TO agw_api;
+GRANT UPDATE (name, description, is_enabled, updated_at, version) ON identity.applications TO agw_api;
+GRANT SELECT, INSERT, DELETE ON identity.application_accesses TO agw_api;
+GRANT UPDATE (access_level, updated_at, version) ON identity.application_accesses TO agw_api;
+GRANT SELECT ON identity.applications TO agw_api_ro;
+GRANT SELECT ON identity.application_accesses TO agw_api_ro;

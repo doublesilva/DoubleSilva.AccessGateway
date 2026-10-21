@@ -178,8 +178,9 @@ public class RolePrivilegeTests
         Assert.Equal(Denied, await OpsSql.ErrorOfAsync(roles.Nobody, "SELECT count(*) FROM identity.identities"));
         // nenhum dos papéis é superusuário, cria papel/banco ou herda
         Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM pg_roles WHERE rolname IN ('agw_api','agw_worker','agw_monitor') AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolinherit OR rolbypassrls)"));
-        // ninguém recebeu DELETE nem TRUNCATE em nenhuma tabela do esquema
-        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM information_schema.table_privileges WHERE table_schema = 'identity' AND grantee IN ('agw_api','agw_worker','agw_monitor') AND privilege_type IN ('DELETE','TRUNCATE')"));
+        // ninguém recebeu TRUNCATE; DELETE só existe para o agw_api na tabela de vínculos de aplicação (T09.9.1: revogar = remover a linha; o histórico fica na auditoria)
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM information_schema.table_privileges WHERE table_schema = 'identity' AND grantee IN ('agw_api','agw_worker','agw_monitor') AND privilege_type = 'TRUNCATE'"));
+        Assert.Equal(0, await lab.ScalarAsync<long>("SELECT count(*) FROM information_schema.table_privileges WHERE table_schema = 'identity' AND grantee IN ('agw_api','agw_worker','agw_monitor') AND privilege_type = 'DELETE' AND NOT (grantee = 'agw_api' AND table_name = 'application_accesses')"));
         var script = OpsSql.Read("identity-roles.sql");
         
         Assert.DoesNotMatch(new Regex(@"PASSWORD\s+'[^']+'", RegexOptions.IgnoreCase), string.Join('\n', script.Split('\n').Where(l => !l.TrimStart().StartsWith("--", StringComparison.Ordinal))));

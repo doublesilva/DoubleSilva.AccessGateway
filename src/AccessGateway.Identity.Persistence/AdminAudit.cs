@@ -22,6 +22,19 @@ public enum AdminAuditOperation
 
     /// <summary>T09.7.5 — revogação administrativa de convite (o convite vai em <c>invitation_id</c>).</summary>
     RevokeInvitation,
+
+    /// <summary>T09.9.1 — catálogo de aplicações (o identificador da aplicação vai em <c>application_id</c>).</summary>
+    CreateApplication,
+
+    UpdateApplication,
+
+    /// <summary>T09.9.1 — primeiro vínculo de acesso identidade × aplicação.</summary>
+    GrantApplicationAccess,
+
+    /// <summary>T09.9.1 — troca de nível (User ⇄ Admin) de um vínculo existente.</summary>
+    ChangeApplicationAccess,
+
+    RevokeApplicationAccess,
 }
 
 /// <summary>
@@ -83,17 +96,17 @@ public sealed class AdminAuditWriter(NpgsqlDataSource dataSource)
     private static readonly Regex ErrorCode = new("^[A-Za-z][A-Za-z0-9_.-]{0,63}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private const string InsertSql =
-        "INSERT INTO identity.admin_audit_events (event_id, actor_issuer, actor_subject, person_id, operation, result, correlation_id, error_code, confirmed_change, invitation_id) "
-        + "VALUES (@id, @iss, @sub, @person, @op, @res, @corr, @err, @confirmed, @inv)";
+        "INSERT INTO identity.admin_audit_events (event_id, actor_issuer, actor_subject, person_id, operation, result, correlation_id, error_code, confirmed_change, invitation_id, application_id) "
+        + "VALUES (@id, @iss, @sub, @person, @op, @res, @corr, @err, @confirmed, @inv, @app)";
 
     /// <summary>
     /// Evento de ALTERAÇÃO CONFIRMADA: executado dentro da transação já aberta da identidade e da outbox (mesma conexão). Qualquer falha propaga e a
     /// transação inteira é desfeita.
     /// </summary>
-    internal static async Task InsertConfirmedAsync(NpgsqlTransaction transaction, AdminAuditEntry entry, Guid? personId, CancellationToken ct, Guid? invitationId = null)
+    internal static async Task InsertConfirmedAsync(NpgsqlTransaction transaction, AdminAuditEntry entry, Guid? personId, CancellationToken ct, Guid? invitationId = null, Guid? applicationId = null)
     {
         await using var cmd = new NpgsqlCommand(InsertSql, transaction.Connection, transaction);
-        Bind(cmd, entry, personId, AdminAuditResult.Succeeded, null, confirmed: true, invitationId);
+        Bind(cmd, entry, personId, AdminAuditResult.Succeeded, null, confirmed: true, invitationId, applicationId);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -101,14 +114,14 @@ public sealed class AdminAuditWriter(NpgsqlDataSource dataSource)
     /// Registro de TENTATIVA, em transação própria e independente da alteração. Devolve <c>false</c> (sem lançar) se não foi possível gravar: o chamador
     /// registra o fato em log e NÃO muda a resposta da operação, nem a transforma em confirmação ou negação.
     /// </summary>
-    public async Task<bool> RecordAttemptAsync(AdminAuditEntry entry, AdminAuditResult result, Guid? personId, string? errorCode, CancellationToken ct = default, Guid? invitationId = null)
+    public async Task<bool> RecordAttemptAsync(AdminAuditEntry entry, AdminAuditResult result, Guid? personId, string? errorCode, CancellationToken ct = default, Guid? invitationId = null, Guid? applicationId = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
         if (result == AdminAuditResult.Succeeded) throw new ArgumentException("'Succeeded' só é gravado junto da alteração confirmada.", nameof(result));
         try
         {
             await using var cmd = dataSource.CreateCommand(InsertSql);
-            Bind(cmd, entry, personId, result, errorCode, confirmed: false, invitationId);
+            Bind(cmd, entry, personId, result, errorCode, confirmed: false, invitationId, applicationId);
             await cmd.ExecuteNonQueryAsync(ct);
             return true;
         }
@@ -118,8 +131,9 @@ public sealed class AdminAuditWriter(NpgsqlDataSource dataSource)
         }
     }
 
-    private static void Bind(NpgsqlCommand cmd, AdminAuditEntry entry, Guid? personId, AdminAuditResult result, string? errorCode, bool confirmed, Guid? invitationId = null)
+    private static void Bind(NpgsqlCommand cmd, AdminAuditEntry entry, Guid? personId, AdminAuditResult result, string? errorCode, bool confirmed, Guid? invitationId = null, Guid? applicationId = null)
     {
+        cmd.Parameters.Add(new NpgsqlParameter("app", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)applicationId ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter("inv", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)invitationId ?? DBNull.Value });
         cmd.Parameters.AddWithValue("id", Guid.NewGuid());
         cmd.Parameters.AddWithValue("iss", entry.ActorIssuer);

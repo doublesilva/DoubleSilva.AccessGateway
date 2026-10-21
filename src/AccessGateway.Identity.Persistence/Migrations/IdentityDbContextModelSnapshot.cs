@@ -41,6 +41,10 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .HasColumnType("character varying(256)")
                         .HasColumnName("actor_subject");
 
+                    b.Property<Guid?>("ApplicationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("application_id");
+
                     b.Property<bool>("ConfirmedChange")
                         .HasColumnType("boolean")
                         .HasColumnName("confirmed_change");
@@ -68,8 +72,8 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                     b.Property<string>("Operation")
                         .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
                         .HasColumnName("operation");
 
                     b.Property<Guid?>("PersonId")
@@ -84,6 +88,9 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                     b.HasKey("EventId")
                         .HasName("pk_admin_audit_events");
+
+                    b.HasIndex("ApplicationId")
+                        .HasDatabaseName("ix_admin_audit_application");
 
                     b.HasIndex("CorrelationId")
                         .HasDatabaseName("ix_admin_audit_correlation");
@@ -105,7 +112,7 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_admin_audit_error_code", "error_code IS NULL OR error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
 
-                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation')");
+                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation', 'CreateApplication', 'UpdateApplication', 'GrantApplicationAccess', 'ChangeApplicationAccess', 'RevokeApplicationAccess')");
 
                             t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                         });
@@ -176,6 +183,126 @@ namespace AccessGateway.Identity.Persistence.Migrations
                             t.HasCheckConstraint("ck_admin_idem_operation", "operation IN ('CreateUser')");
 
                             t.HasCheckConstraint("ck_admin_idem_state", "state IN ('Completed')");
+                        });
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.ApplicationAccessRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("access_id");
+
+                    b.Property<string>("AccessLevel")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)")
+                        .HasColumnName("access_level");
+
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("application_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("PersonId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("person_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<long>("Version")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("pk_application_accesses");
+
+                    b.HasIndex("ApplicationId")
+                        .HasDatabaseName("ix_application_accesses_application");
+
+                    b.HasIndex("PersonId", "ApplicationId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_application_accesses_person_application");
+
+                    b.ToTable("application_accesses", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_application_accesses_level", "access_level IN ('User', 'Admin')");
+
+                            t.HasCheckConstraint("ck_application_accesses_version", "version >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.ApplicationRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("application_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("description");
+
+                    b.Property<bool>("IsEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_enabled");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("key");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("name");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<long>("Version")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("pk_applications");
+
+                    b.HasIndex("Key")
+                        .IsUnique()
+                        .HasDatabaseName("ux_applications_key");
+
+                    b.ToTable("applications", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_applications_description", "description IS NULL OR (char_length(description) BETWEEN 1 AND 500 AND description = btrim(description))");
+
+                            t.HasCheckConstraint("ck_applications_key", "key ~ '^[a-z][a-z0-9-]{1,31}$' AND key !~ '(--|-$)'");
+
+                            t.HasCheckConstraint("ck_applications_name", "char_length(name) BETWEEN 1 AND 100 AND name = btrim(name)");
+
+                            t.HasCheckConstraint("ck_applications_version", "version >= 1");
                         });
                 });
 
@@ -607,6 +734,23 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_admin_idem_identity");
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.ApplicationAccessRecord", b =>
+                {
+                    b.HasOne("AccessGateway.Identity.Persistence.ApplicationRecord", null)
+                        .WithMany()
+                        .HasForeignKey("ApplicationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_application_accesses_application");
+
+                    b.HasOne("AccessGateway.Identity.Persistence.IdentityRecord", null)
+                        .WithMany()
+                        .HasForeignKey("PersonId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_application_accesses_identity");
                 });
 
             modelBuilder.Entity("AccessGateway.Identity.Persistence.IdentityRecord", b =>

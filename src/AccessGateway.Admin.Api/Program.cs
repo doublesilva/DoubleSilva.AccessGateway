@@ -159,7 +159,7 @@ namespace AccessGateway.Admin.Api
     /// <summary>Marcador do assembly (ponto de apoio para testes em processo).</summary>
     public sealed class AdminApiMarker;
 
-    public static class AdminApiApp
+    public static partial class AdminApiApp
     {
         public static WebApplication Build(string[] args)
         {
@@ -189,6 +189,8 @@ namespace AccessGateway.Admin.Api
             builder.Services.AddKeyedSingleton("accept", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.AcceptDatabase, "agw-admin-api-accept")); // aceitação pública (agw_invite)
             builder.Services.AddSingleton(sp => new InvitationAcceptanceReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")));
             builder.Services.AddSingleton(sp => new AcceptIdentity(new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")), sp.GetRequiredService<ICpfProtector>())));
+            builder.Services.AddKeyedSingleton("read", (sp, _) => new ApplicationStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("read"))); // catálogo e vínculos: leitura (agw_api_ro)
+            builder.Services.AddKeyedSingleton("write", (sp, _) => new ApplicationStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write"))); // catálogo e vínculos: escrita (agw_api)
             builder.Services.AddSingleton(sp => new PasswordSetupStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")));
             builder.Services.AddSingleton(sp =>
             {
@@ -1075,6 +1077,7 @@ namespace AccessGateway.Admin.Api
                 return Results.Json(new PasswordSetResponse(claim.PersonId, claim.Username, "PasswordConfigured", false,
                     "Senha definida. A conta continua BLOQUEADA até a ativação administrativa; ainda não é possível autenticar."));
             }).AllowAnonymous().WithMetadata(new PublicRateLimitedMarker());
+            MapApplicationEndpoints(app); // T09.9.1: catálogo de aplicações e permissões por usuário (ApplicationEndpoints.cs)
             return app;
         }
 
