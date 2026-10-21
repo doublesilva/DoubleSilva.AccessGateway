@@ -1,0 +1,166 @@
+name: CI
+
+# T09.10.1 — Validação do Access Gateway. NUNCA implanta, não usa secrets nem ambientes e não acessa produção ou o Home Server:
+# permissões somente de leitura, laboratórios descartáveis (Docker no próprio runner) e dados fictícios.
+# O Deploy é OUTRO workflow (deploy.yml), de acionamento manual; o término desta CI não o dispara.
+# O job agregador `ci-success` é o gate que o Deploy consulta para o commit escolhido.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflows:
+    name: workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Guard CI/Deploy independence and referenced paths
+        run: |
+          pip install --quiet pyyaml==6.0.2
+          python3 scripts/ci/check-workflows.py
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout (full history for the secret scan)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: ShellCheck and gitleaks (pinned images)
+        run: bash scripts/validate-local.sh lint
+
+  backend:
+    name: backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Restore
+        run: dotnet restore AccessGateway.slnx
+      - name: Build (Release, warnings are errors)
+        run: dotnet build AccessGateway.slnx --configuration Release --no-restore -warnaserror
+      - name: EF model matches migrations
+        run: |
+          dotnet tool restore
+          dotnet ef migrations has-pending-model-changes --project src/AccessGateway.Identity.Persistence --no-build --configuration Release
+      # Projects that need no external service. Everything that needs PostgreSQL, Authelia or LLDAP runs in the `labs` job
+      # (and fails there if any test is skipped), so a skipped test can never pass as a green check.
+      - name: Test (projects without external services)
+        run: |
+          set -euo pipefail
+          for p in Identity Identity.Protection Identity.Worker Identity.WorkerComposition Users; do
+            dotnet test "tests/AccessGateway.$p.Tests" --configuration Release --no-build --logger "console;verbosity=minimal"
+          done
+
+  frontend:
+    name: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: src/AccessGateway.Web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Node 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.15.0
+          cache: npm
+          cache-dependency-path: src/AccessGateway.Web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: TypeScript
+        run: npm run typecheck
+      - name: Test (Vitest)
+        run: npm test
+      - name: Build (tsc + Vite)
+        run: npm run build
+
+  images:
+    name: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Build images (validation only, nothing is pushed)
+        run: |
+          set -euo pipefail
+          docker build --file Dockerfile.admin-api --tag accessgateway-admin-api:ci .
+          docker build --file Dockerfile.bff --tag accessgateway-bff:ci .
+          docker build --file Dockerfile.identity-worker --tag accessgateway-identity-worker:ci .
+      - name: Image properties (non-root, libldap, portal assets, no secrets baked in)
+        run: |
+          set -euo pipefail
+          for img in admin-api bff identity-worker; do
+            uid="$(docker run --rm --entrypoint id "accessgateway-$img:ci" -u)"
+            [ "$uid" != 0 ] || { echo "::error::accessgateway-$img runs as root"; exit 1; }
+          done
+          docker run --rm --entrypoint sh accessgateway-admin-api:ci -c 'ldconfig -p | grep -q libldap'
+          docker run --rm --entrypoint sh accessgateway-bff:ci -c 'test -f /app/wwwroot/index.html'
+          for img in admin-api bff identity-worker; do
+            found="$(docker run --rm --entrypoint sh "accessgateway-$img:ci" -c 'find /app \( -name "*.pem" -o -name "*.key" -o -name ".env" \)')"
+            [ -z "$found" ] || { echo "::error::accessgateway-$img contém material sensível: $found"; exit 1; }
+          done
+
+  labs:
+    name: lab-${{ matrix.lab }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lab: [identity-persistence, identity-application, identity-worker, admin-api]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Disposable lab (PostgreSQL 17, Authelia, LLDAP — fictitious secrets, internal network)
+        run: bash "tests/${{ matrix.lab }}/run.sh"
+      - name: Lab logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-${{ matrix.lab }}-logs
+          path: .tmp/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  ci-success:
+    name: ci-success
+    needs: [workflows, lint, backend, frontend, images, labs]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every mandatory job succeeded (skipped counts as failure)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          failed="$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"')"
+          if [ -n "$failed" ]; then
+            echo "::error::Mandatory jobs not successful: $failed"
+            exit 1
+          fi

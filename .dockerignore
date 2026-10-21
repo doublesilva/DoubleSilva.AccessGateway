@@ -1,0 +1,16 @@
+# Contexto de build enxuto e sem segredos (T09.10.1). Os Dockerfiles copiam só src/.
+**/bin
+**/obj
+**/node_modules
+**/dist
+.git
+.github
+.tmp
+.env
+secrets
+*.key
+*.pem
+*.p12
+*.pfx
+tests
+docs

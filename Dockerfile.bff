@@ -1,0 +1,22 @@
+# T09.10.1 — Imagem do BFF do portal, já com o frontend React compilado (Bff:WebRoot=/app/wwwroot). Construída no servidor a partir da release assinada.
+# Contexto de build: raiz do repositório. O BFF não referencia banco, LDAP nem worker.
+FROM node:24.15.0-bookworm-slim AS web
+WORKDIR /web
+COPY src/AccessGateway.Web/package.json src/AccessGateway.Web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY src/AccessGateway.Web ./
+RUN npm run build
+
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY src ./src
+RUN dotnet publish src/AccessGateway.Web.Bff -c Release -o /out --nologo -v q -p:UseAppHost=false
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+WORKDIR /app
+COPY --from=build /out/ ./
+COPY --from=web /web/dist ./wwwroot
+ENV Bff__WebRoot=/app/wwwroot ASPNETCORE_HTTP_PORTS=8080 DOTNET_EnableDiagnostics=0
+USER $APP_UID
+EXPOSE 8080
+ENTRYPOINT ["dotnet", "AccessGateway.Web.Bff.dll"]
