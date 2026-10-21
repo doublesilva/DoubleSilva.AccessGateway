@@ -161,6 +161,20 @@ internal sealed class ApplicationRecord
     public long Version { get; set; }
 }
 
+/// <summary>Vínculo EXPLÍCITO entre uma identidade do provedor OIDC (<c>iss</c> + <c>sub</c> validados) e um PersonId (T09.9.2). Nunca criado por e-mail, username ou CPF.</summary>
+internal sealed class OidcIdentityLinkRecord
+{
+    public Guid Id { get; set; }
+
+    public string Issuer { get; set; } = "";
+
+    public string Subject { get; set; } = "";
+
+    public Guid PersonId { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
 /// <summary>Vínculo identidade × aplicação (T09.9.1). A ausência da linha é a ausência de permissão.</summary>
 internal sealed class ApplicationAccessRecord
 {
@@ -227,6 +241,8 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
 
     public DbSet<InvitationRecord> Invitations => Set<InvitationRecord>();
 
+    public DbSet<OidcIdentityLinkRecord> OidcIdentityLinks => Set<OidcIdentityLinkRecord>();
+
     public DbSet<ApplicationRecord> Applications => Set<ApplicationRecord>();
 
     public DbSet<ApplicationAccessRecord> ApplicationAccesses => Set<ApplicationAccessRecord>();
@@ -276,7 +292,7 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             // Sem chave estrangeira: o evento de uma tentativa pode se referir a identidade inexistente, e a auditoria não pode depender da linha auditada.
             e.ToTable("admin_audit_events", t =>
             {
-                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation', 'CreateApplication', 'UpdateApplication', 'GrantApplicationAccess', 'ChangeApplicationAccess', 'RevokeApplicationAccess')");
+                t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation', 'CreateApplication', 'UpdateApplication', 'GrantApplicationAccess', 'ChangeApplicationAccess', 'RevokeApplicationAccess', 'LinkOidcIdentity', 'UnlinkOidcIdentity')");
                 t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                 t.HasCheckConstraint("ck_admin_audit_confirmed", "(result = 'Succeeded') = confirmed_change"); // Succeeded só junto da alteração confirmada; tentativas nunca
                 t.HasCheckConstraint("ck_admin_audit_actor", "actor_issuer ~ '^[\x21-\x7E]+$' AND actor_subject ~ '^[\x21-\x7E]+$' AND correlation_id ~ '^[\x21-\x7E]+$'");
@@ -324,6 +340,24 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.HasIndex(x => x.PersonId).IsUnique().HasDatabaseName("ux_admin_idem_person_id");
             e.HasIndex(x => x.ActorId).HasDatabaseName("ix_admin_idem_actor");
             e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_admin_idem_identity");
+        });
+
+        modelBuilder.Entity<OidcIdentityLinkRecord>(e =>
+        {
+            e.ToTable("oidc_identity_links", t =>
+            {
+                t.HasCheckConstraint("ck_oidc_links_issuer", "issuer ~ '^[\x21-\x7E]+$' AND issuer ~ '^https?://'");
+                t.HasCheckConstraint("ck_oidc_links_subject", "subject ~ '^[\x21-\x7E]+$'");
+            });
+            e.HasKey(x => x.Id).HasName("pk_oidc_identity_links");
+            e.Property(x => x.Id).HasColumnName("link_id").ValueGeneratedNever();
+            e.Property(x => x.Issuer).HasColumnName("issuer").HasMaxLength(256).IsRequired();
+            e.Property(x => x.Subject).HasColumnName("subject").HasMaxLength(256).IsRequired();
+            e.Property(x => x.PersonId).HasColumnName("person_id").IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
+            e.HasIndex(x => new { x.Issuer, x.Subject }).IsUnique().HasDatabaseName("ux_oidc_links_issuer_subject");
+            e.HasIndex(x => new { x.PersonId, x.Issuer }).IsUnique().HasDatabaseName("ux_oidc_links_person_issuer");
+            e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_oidc_links_identity");
         });
 
         modelBuilder.Entity<ApplicationRecord>(e =>

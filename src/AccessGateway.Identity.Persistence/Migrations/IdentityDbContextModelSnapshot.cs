@@ -112,7 +112,7 @@ namespace AccessGateway.Identity.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_admin_audit_error_code", "error_code IS NULL OR error_code ~ '^[A-Za-z][A-Za-z0-9_.-]{0,63}$'");
 
-                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation', 'CreateApplication', 'UpdateApplication', 'GrantApplicationAccess', 'ChangeApplicationAccess', 'RevokeApplicationAccess')");
+                            t.HasCheckConstraint("ck_admin_audit_operation", "operation IN ('CreateUser', 'UpdateUser', 'ActivateUser', 'DisableUser', 'CreateInvitation', 'AcceptInvitation', 'SetPassword', 'RevokeInvitation', 'CreateApplication', 'UpdateApplication', 'GrantApplicationAccess', 'ChangeApplicationAccess', 'RevokeApplicationAccess', 'LinkOidcIdentity', 'UnlinkOidcIdentity')");
 
                             t.HasCheckConstraint("ck_admin_audit_result", "result IN ('Succeeded', 'NoChanges', 'ValidationRejected', 'Conflict', 'VersionConflict', 'NotFound', 'Failed', 'OutcomeUnknown')");
                         });
@@ -498,6 +498,53 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.OidcIdentityLinkRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("link_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Issuer")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("issuer");
+
+                    b.Property<Guid>("PersonId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("person_id");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("subject");
+
+                    b.HasKey("Id")
+                        .HasName("pk_oidc_identity_links");
+
+                    b.HasIndex("Issuer", "Subject")
+                        .IsUnique()
+                        .HasDatabaseName("ux_oidc_links_issuer_subject");
+
+                    b.HasIndex("PersonId", "Issuer")
+                        .IsUnique()
+                        .HasDatabaseName("ux_oidc_links_person_issuer");
+
+                    b.ToTable("oidc_identity_links", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_oidc_links_issuer", "issuer ~ '^[!-~]+$' AND issuer ~ '^https?://'");
+
+                            t.HasCheckConstraint("ck_oidc_links_subject", "subject ~ '^[!-~]+$'");
+                        });
+                });
+
             modelBuilder.Entity("AccessGateway.Identity.Persistence.PasswordSetupRecord", b =>
                 {
                     b.Property<Guid>("SetupId")
@@ -771,6 +818,16 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         .HasForeignKey("ConsumedPersonId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_invitations_consumed_person");
+                });
+
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.OidcIdentityLinkRecord", b =>
+                {
+                    b.HasOne("AccessGateway.Identity.Persistence.IdentityRecord", null)
+                        .WithMany()
+                        .HasForeignKey("PersonId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_oidc_links_identity");
                 });
 
             modelBuilder.Entity("AccessGateway.Identity.Persistence.PasswordSetupRecord", b =>

@@ -105,7 +105,7 @@ public class AdminProvisioningStatusTests
         await db.Store.AddAsync(identity, Fake.Protected(), default, new ProvisioningIntent(Guid.NewGuid(), ProvisioningKind.CreateUser));
         var ops = await db.ScalarAsync<string>("SELECT string_agg(operation_id::text || state, ',' ORDER BY sequence) FROM identity.provisioning_operations");
         var ids = await db.ScalarAsync<string>("SELECT string_agg(id::text || version::text, ',' ORDER BY id) FROM identity.identities");
-        var objects = "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname <> 'provisioning_status_for_admin_read' AND c.relname NOT LIKE '%admin_audit%' AND c.relname NOT LIKE '%admin_idem%' AND c.relname NOT LIKE '%invitation%' AND c.relname NOT LIKE '%password_setup%' AND c.relname NOT LIKE '%application%' ORDER BY 1";
+        var objects = "SELECT c.relname || ':' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname <> 'provisioning_status_for_admin_read' AND c.relname NOT LIKE '%admin_audit%' AND c.relname NOT LIKE '%admin_idem%' AND c.relname NOT LIKE '%invitation%' AND c.relname NOT LIKE '%password_setup%' AND c.relname NOT LIKE '%application%' AND c.relname NOT LIKE '%oidc%' AND c.relname NOT LIKE '%authorization_decision%' ORDER BY 1";
         var before = await Names(db, objects);
         var previous = IdentityDatabase.MigrationNames().ToList().BeforeMigration("AdminProvisioningStatusView");
 

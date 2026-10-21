@@ -124,3 +124,17 @@ GRANT SELECT, INSERT, DELETE ON identity.application_accesses TO agw_api;
 GRANT UPDATE (access_level, updated_at, version) ON identity.application_accesses TO agw_api;
 GRANT SELECT ON identity.applications TO agw_api_ro;
 GRANT SELECT ON identity.application_accesses TO agw_api_ro;
+
+-- ===== T09.9.2 — consulta de autorização efetiva =====
+-- agw_authz: usado SOMENTE pelo endpoint GET /api/authorization/me/applications/{key}. Lê UMA visão (identity.authorization_decision_source: emissor, subject, status, aplicação, nível — sem nome,
+-- e-mail, CPF ou telefone). Sem acesso às tabelas, à auditoria, à idempotência, a convites nem a qualquer escrita.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'agw_authz') THEN CREATE ROLE agw_authz NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT; END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO agw_authz', current_database());
+END $$;
+GRANT USAGE ON SCHEMA identity TO agw_authz;
+GRANT SELECT ON identity.authorization_decision_source TO agw_authz;
+-- vínculos OIDC ↔ PersonId (administração): agw_api cria e remove (sem UPDATE: o par emissor+subject e a pessoa são imutáveis); agw_api_ro lista.
+GRANT SELECT, INSERT, DELETE ON identity.oidc_identity_links TO agw_api;
+GRANT SELECT ON identity.oidc_identity_links TO agw_api_ro;

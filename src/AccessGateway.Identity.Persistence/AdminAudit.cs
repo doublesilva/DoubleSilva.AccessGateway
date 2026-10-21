@@ -35,6 +35,11 @@ public enum AdminAuditOperation
     ChangeApplicationAccess,
 
     RevokeApplicationAccess,
+
+    /// <summary>T09.9.2 — vínculo explícito entre uma identidade OIDC (emissor + subject) e um PersonId. O subject NÃO vai para a auditoria.</summary>
+    LinkOidcIdentity,
+
+    UnlinkOidcIdentity,
 }
 
 /// <summary>

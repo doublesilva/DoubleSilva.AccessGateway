@@ -43,6 +43,10 @@ internal static class LabEnv
     public const string RolePassword = "Lab-roles-pw-0001"; // fictícia (agw_api_ro)
     public const string WritePassword = "Lab-write-pw-0002"; // fictícia (agw_api)
     public const string InvitePassword = "Lab-invite-pw-0003"; // fictícia (agw_invite)
+    public const string AuthzPassword = "Lab-authz-pw-0004"; // fictícia (agw_authz)
+    public const string AuthzAudience = "accessgateway-authorization";
+    public const string ConsumerClient = "lab-consumer"; // cliente permitido a consultar a autorização
+    public const string OtherConsumerClient = "lab-other-consumer"; // cliente do Authelia com a mesma audience, mas FORA da lista permitida
 
     public static string AutheliaUrl => Environment.GetEnvironmentVariable("AUTHELIA_URL")!;
 
@@ -194,6 +198,7 @@ internal sealed class ApiFactory : WebApplicationFactory<AdminApiMarker>
         builder.ConfigureTestServices(s =>
         {
             s.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, o => o.BackchannelHttpHandler = new AutheliaForwardingHandler());
+            s.Configure<JwtBearerOptions>(AdminApiPolicies.AuthorizationScheme, o => o.BackchannelHttpHandler = new AutheliaForwardingHandler());
             _services?.Invoke(s);
         });
     }
@@ -226,6 +231,8 @@ internal sealed class ApiLab : IAsyncDisposable
 
     public string InvitePasswordFile => Path.Combine(_dir, "agw_invite.pw");
 
+    public string AuthzPasswordFile => Path.Combine(_dir, "agw_authz.pw");
+
     public string Host { get; private init; } = "";
 
     public string DatabaseName => _name;
@@ -247,10 +254,12 @@ internal sealed class ApiLab : IAsyncDisposable
         await Exec(admin, $"ALTER ROLE agw_api_ro LOGIN PASSWORD '{LabEnv.RolePassword}'"); // papéis são globais no cluster: as senhas são do laboratório descartável
         await Exec(admin, $"ALTER ROLE agw_api LOGIN PASSWORD '{LabEnv.WritePassword}'");
         await Exec(admin, $"ALTER ROLE agw_invite LOGIN PASSWORD '{LabEnv.InvitePassword}'");
+        await Exec(admin, $"ALTER ROLE agw_authz LOGIN PASSWORD '{LabEnv.AuthzPassword}'");
         var dir = Directory.CreateTempSubdirectory("adminapi").FullName;
         await File.WriteAllTextAsync(Path.Combine(dir, "agw_api_ro.pw"), LabEnv.RolePassword);
         await File.WriteAllTextAsync(Path.Combine(dir, "agw_api.pw"), LabEnv.WritePassword);
         await File.WriteAllTextAsync(Path.Combine(dir, "agw_invite.pw"), LabEnv.InvitePassword);
+        await File.WriteAllTextAsync(Path.Combine(dir, "agw_authz.pw"), LabEnv.AuthzPassword);
 
         // chaves de CPF FICTÍCIAS em arquivos (modo 600, como exige o carregador); as mesmas semeiam os dados e são usadas pela API de escrita
         var encKey = Enumerable.Range(0, 32).Select(n => (byte)(n * 5 + 7)).ToArray();
@@ -296,6 +305,14 @@ internal sealed class ApiLab : IAsyncDisposable
         ["AdminApi:AcceptDatabase:Username"] = "agw_invite",
         ["AdminApi:AcceptDatabase:PasswordFile"] = InvitePasswordFile,
         ["AdminApi:AcceptDatabase:SslMode"] = "Disable",
+        ["AdminApi:ResourceAuthorization:Audience"] = LabEnv.AuthzAudience,
+        ["AdminApi:ResourceAuthorization:AllowedClientIds:0"] = LabEnv.ConsumerClient,
+        ["AdminApi:ResourceAuthorization:Database:Host"] = host ?? Host,
+        ["AdminApi:ResourceAuthorization:Database:Port"] = (port ?? 5432).ToString(),
+        ["AdminApi:ResourceAuthorization:Database:Name"] = _name,
+        ["AdminApi:ResourceAuthorization:Database:Username"] = "agw_authz",
+        ["AdminApi:ResourceAuthorization:Database:PasswordFile"] = AuthzPasswordFile,
+        ["AdminApi:ResourceAuthorization:Database:SslMode"] = "Disable",
         ["AdminApi:RateLimiting:AcceptPermitLimit"] = "100000", // os testes funcionais não são limitados
         ["AdminApi:RateLimiting:AcceptGlobalPermitLimit"] = "100000",
         ["AdminApi:Cpf:EncryptionKeysDirectory"] = Path.Combine(_dir, "cpf"),

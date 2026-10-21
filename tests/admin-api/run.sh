@@ -11,7 +11,7 @@ HOST_REPO=$(pwd -W 2>/dev/null || pwd)
 SDK=mcr.microsoft.com/dotnet/sdk:10.0
 PG=postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24   # postgres:17-alpine
 ID="agwapi-$$"
-OUT=.tmp/t09.9.1; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
+OUT=.tmp/t09.9.2; mkdir -p "$OUT"; rm -f "${OUT:?}"/*.log
 PASS=0; FAIL=0
 ok() { printf '[PASS] %s\n' "$1" | tee -a "$OUT/run.log"; PASS=$((PASS + 1)); }
 bad() { printf '[FAIL] %s\n' "$1" | tee -a "$OUT/run.log"; FAIL=$((FAIL + 1)); }
@@ -143,6 +143,44 @@ identity_providers:
         token_endpoint_auth_method: 'client_secret_post'
         claims_policy: 'groups-in-access-token'
         audience: ['accessgateway-admin-api']
+        requested_audience_mode: 'implicit'
+        access_token_signed_response_alg: 'RS256'
+        id_token_signed_response_alg: 'RS256'
+      - client_id: 'lab-consumer'
+        client_name: 'Lab Consumer (lab)'
+        public: true
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'https://app.example.test/cb'
+        scopes: ['openid', 'profile', 'groups']
+        grant_types: ['authorization_code']
+        response_types: ['code']
+        response_modes: ['query']
+        token_endpoint_auth_method: 'none'
+        claims_policy: 'groups-in-access-token'
+        audience: ['accessgateway-authorization']
+        requested_audience_mode: 'implicit'
+        access_token_signed_response_alg: 'RS256'
+        id_token_signed_response_alg: 'RS256'
+      - client_id: 'lab-other-consumer'
+        client_name: 'Lab Other Consumer (lab)'
+        public: true
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'https://app.example.test/cb'
+        scopes: ['openid', 'profile', 'groups']
+        grant_types: ['authorization_code']
+        response_types: ['code']
+        response_modes: ['query']
+        token_endpoint_auth_method: 'none'
+        claims_policy: 'groups-in-access-token'
+        audience: ['accessgateway-authorization']
         requested_audience_mode: 'implicit'
         access_token_signed_response_alg: 'RS256'
         id_token_signed_response_alg: 'RS256'

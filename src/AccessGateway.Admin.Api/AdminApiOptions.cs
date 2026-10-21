@@ -16,6 +16,24 @@ public sealed class AdminApiOptions
     /// <summary>Papel do banco da aceitação PÚBLICA de convites (T09.7.2): lê o convite pelo hash, consome-o e cria a identidade; nada mais.</summary>
     public const string AcceptDatabaseRole = "agw_invite";
 
+    /// <summary>Papel do banco da consulta de autorização (T09.9.2): lê SOMENTE a visão de decisão; nunca o papel da administração.</summary>
+    public const string AuthorizationReaderRole = "agw_authz";
+
+    /// <summary>Consulta de autorização efetiva para aplicações consumidoras (T09.9.2): audience própria, clientes permitidos e conexão somente leitura.</summary>
+    public ResourceAuthorizationOptions ResourceAuthorization { get; set; } = new();
+
+    public sealed class ResourceAuthorizationOptions
+    {
+        /// <summary>Audience do access token aceito pelo endpoint de autorização (≠ da audience administrativa). Padrão <c>accessgateway-authorization</c>.</summary>
+        public string Audience { get; set; } = "accessgateway-authorization";
+
+        /// <summary>Clientes OIDC (<c>client_id</c> do Authelia) autorizados a consultar. Obrigatório: ter qualquer JWT do Authelia não basta.</summary>
+        public List<string> AllowedClientIds { get; set; } = [];
+
+        /// <summary>Conexão somente leitura (agw_authz), com arquivo de senha PRÓPRIO.</summary>
+        public DatabaseOptions Database { get; set; } = new();
+    }
+
     /// <summary>Conexão da aceitação pública (agw_invite), com arquivo de senha PRÓPRIO.</summary>
     public DatabaseOptions AcceptDatabase { get; set; } = new();
 
@@ -202,6 +220,16 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
             errors.Add("AcceptDatabase deve usar arquivo de senha próprio");
         if (!string.IsNullOrWhiteSpace(o.Database.PasswordFile) && string.Equals(Path.GetFullPath(o.Database.PasswordFile), Path.GetFullPath(string.IsNullOrWhiteSpace(o.WriteDatabase.PasswordFile) ? "." : o.WriteDatabase.PasswordFile), StringComparison.Ordinal))
             errors.Add("Database e WriteDatabase devem usar arquivos de senha distintos");
+
+        var ra = o.ResourceAuthorization;
+        if (string.IsNullOrWhiteSpace(ra.Audience)) errors.Add("ResourceAuthorization:Audience é obrigatório");
+        else if (string.Equals(ra.Audience, o.Authentication.Audience, StringComparison.Ordinal)) errors.Add("ResourceAuthorization:Audience deve ser diferente da audience administrativa");
+        if (ra.AllowedClientIds.Count == 0) errors.Add("ResourceAuthorization:AllowedClientIds deve ter ao menos um cliente");
+        if (ra.AllowedClientIds.Any(c => !System.Text.RegularExpressions.Regex.IsMatch(c ?? "", "^[A-Za-z0-9._-]{1,64}$"))) errors.Add("ResourceAuthorization:AllowedClientIds contém identificador inválido");
+        Db("ResourceAuthorization:Database", ra.Database, AdminApiOptions.AuthorizationReaderRole);
+        var others = new[] { o.Database.PasswordFile, o.WriteDatabase.PasswordFile, o.AcceptDatabase.PasswordFile };
+        if (!string.IsNullOrWhiteSpace(ra.Database.PasswordFile) && others.Any(x => !string.IsNullOrWhiteSpace(x) && string.Equals(Path.GetFullPath(x), Path.GetFullPath(ra.Database.PasswordFile), StringComparison.Ordinal)))
+            errors.Add("ResourceAuthorization:Database deve usar arquivo de senha próprio");
 
         var idem = o.Idempotency;
         if (string.IsNullOrWhiteSpace(idem.HmacKeyFile) || !File.Exists(idem.HmacKeyFile)) errors.Add("Idempotency:HmacKeyFile ausente ou inexistente");

@@ -20,6 +20,11 @@ namespace AccessGateway.Admin.Api
     public static class AdminApiPolicies
     {
         public const string Admin = "AccessGateway.Admin";
+
+        /// <summary>Consulta de autorização pelas aplicações consumidoras (T09.9.2): token de acesso com audience própria e cliente permitido.</summary>
+        public const string Authorization = "AccessGateway.Authorization";
+
+        public const string AuthorizationScheme = "authz";
     }
 
     /// <summary>Resposta de consulta: nenhum dado de CPF (nem cifra, HMAC ou chave).</summary>
@@ -186,6 +191,10 @@ namespace AccessGateway.Admin.Api
             });
             builder.Services.AddSingleton<IIdentityService>(sp => new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")), sp.GetRequiredService<ICpfProtector>()));
             builder.Services.AddSingleton(sp => { var o = sp.GetRequiredService<IOptions<AdminApiOptions>>().Value; return IdempotencyKeyring.Load(o.Idempotency.HmacKeyFile, o.Cpf.RequireRestrictedFileModes, o.Cpf.HmacKeyFile); }); // chave própria da idempotência
+            builder.Services.AddKeyedSingleton("authz", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.ResourceAuthorization.Database, "agw-admin-api-authz")); // consulta de autorização (agw_authz, só a visão)
+            builder.Services.AddSingleton(sp => new AuthorizationReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("authz")));
+            builder.Services.AddKeyedSingleton("read", (sp, _) => new OidcLinkStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("read")));
+            builder.Services.AddKeyedSingleton("write", (sp, _) => new OidcLinkStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")));
             builder.Services.AddKeyedSingleton("accept", (sp, _) => CreateDataSource(sp.GetRequiredService<IOptions<AdminApiOptions>>().Value.AcceptDatabase, "agw-admin-api-accept")); // aceitação pública (agw_invite)
             builder.Services.AddSingleton(sp => new InvitationAcceptanceReader(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")));
             builder.Services.AddSingleton(sp => new AcceptIdentity(new IdentityService(new IdentityStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("accept")), sp.GetRequiredService<ICpfProtector>())));
@@ -206,7 +215,7 @@ namespace AccessGateway.Admin.Api
             builder.Services.AddSingleton(sp => new AdminIdempotencyStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("write")));
             builder.Services.AddHostedService<CpfKeyStartupCheck>(); // chaves ilegíveis/inválidas (CPF e idempotência) impedem a partida (falha fechada)
 
-            builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+            builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer().AddJwtBearer(AdminApiPolicies.AuthorizationScheme, _ => { });
             builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme).Configure<IOptions<AdminApiOptions>>((j, o) =>
             {
                 var auth = o.Value.Authentication;
@@ -240,10 +249,50 @@ namespace AccessGateway.Admin.Api
                 };
             });
 
+            // T09.9.2 — segundo esquema: MESMO emissor/assinatura (Authelia), audience PRÓPRIA; só access token (typ at+jwt); falhas devolvem 401 sem detalhes
+            builder.Services.AddOptions<JwtBearerOptions>(AdminApiPolicies.AuthorizationScheme).Configure<IOptions<AdminApiOptions>>((j, o) =>
+            {
+                var auth = o.Value.Authentication;
+                j.MapInboundClaims = false;
+                j.RequireHttpsMetadata = auth.RequireHttpsMetadata;
+                j.MetadataAddress = auth.MetadataAddress ?? auth.Issuer.TrimEnd('/') + "/.well-known/openid-configuration";
+                j.SaveToken = false;
+                j.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true, ValidIssuer = auth.Issuer,
+                    ValidateAudience = true, ValidAudience = o.Value.ResourceAuthorization.Audience,
+                    ValidateLifetime = true, RequireExpirationTime = true, RequireSignedTokens = true, ValidateIssuerSigningKey = true,
+                    ClockSkew = TimeSpan.FromSeconds(auth.ClockSkewSeconds),
+                    ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
+                    ValidTypes = ["at+jwt"], // o id_token não serve como token de acesso
+                };
+                j.Events = new JwtBearerEvents
+                {
+                    OnAuthenticationFailed = ctx =>
+                    {
+                        ctx.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("AdminApi.Auth").LogWarning("authz-token-rejected reason={Reason}", ctx.Exception.GetType().Name);
+                        return Task.CompletedTask;
+                    },
+                    OnChallenge = ctx =>
+                    {
+                        ctx.HandleResponse();
+                        return WriteProblem(ctx.HttpContext, StatusCodes.Status401Unauthorized, "unauthorized", "Autenticação necessária.", bearer: true);
+                    },
+                    OnForbidden = ctx => WriteProblem(ctx.HttpContext, StatusCodes.Status403Forbidden, "forbidden", "Cliente sem autorização para consultar."),
+                };
+            });
+
             builder.Services.AddAuthorization();
             builder.Services.AddOptions<Microsoft.AspNetCore.Authorization.AuthorizationOptions>().Configure<IOptions<AdminApiOptions>>((a, o) =>
             {
                 var authz = o.Value.Authorization;
+                var allowedClients = o.Value.ResourceAuthorization.AllowedClientIds.ToHashSet(StringComparer.Ordinal);
+                a.AddPolicy(AdminApiPolicies.Authorization, p => p
+                    .AddAuthenticationSchemes(AdminApiPolicies.AuthorizationScheme)
+                    .RequireAuthenticatedUser()
+                    .RequireAssertion(c =>
+                        !string.IsNullOrEmpty(c.User.FindFirst("iss")?.Value) && !string.IsNullOrEmpty(c.User.FindFirst("sub")?.Value) // usuário do contexto do próprio token
+                        && (c.User.FindFirst("client_id")?.Value is { } cid ? allowedClients.Contains(cid) : c.User.FindFirst("azp")?.Value is { } azp && allowedClients.Contains(azp)))); // cliente consumidor permitido
                 a.AddPolicy(AdminApiPolicies.Admin, p => p
                     .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                     .RequireAuthenticatedUser()
@@ -1077,7 +1126,8 @@ namespace AccessGateway.Admin.Api
                 return Results.Json(new PasswordSetResponse(claim.PersonId, claim.Username, "PasswordConfigured", false,
                     "Senha definida. A conta continua BLOQUEADA até a ativação administrativa; ainda não é possível autenticar."));
             }).AllowAnonymous().WithMetadata(new PublicRateLimitedMarker());
-            MapApplicationEndpoints(app); // T09.9.1: catálogo de aplicações e permissões por usuário (ApplicationEndpoints.cs)
+            MapApplicationEndpoints(app);
+            MapAuthorizationEndpoints(app); // T09.9.2: vínculos OIDC ↔ PersonId (administração) e consulta de autorização efetiva (AuthorizationEndpoints.cs) // T09.9.1: catálogo de aplicações e permissões por usuário (ApplicationEndpoints.cs)
             return app;
         }
 
