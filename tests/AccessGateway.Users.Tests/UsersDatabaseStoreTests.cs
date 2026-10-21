@@ -229,7 +229,7 @@ public sealed class UsersDatabaseStoreTests : IDisposable
             store.Save(db, version);
 
             Assert.Equal(mode, File.GetUnixFileMode(_path));
-            Assert.All(Backups(), b => Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(b) & (UnixFileMode.OtherRead | UnixFileMode.OtherWrite)));
+            foreach (var b in Backups()) Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(b) & (UnixFileMode.OtherRead | UnixFileMode.OtherWrite)); // laço (não lambda): a guarda IsWindows() acima vale para o analisador CA1416
         }
 
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
