@@ -88,7 +88,11 @@ if [ -z "$ROOT" ]; then
   tmp=$(mktemp); cp "$HERE/sudoers-deploy-accessgateway" "$tmp"
   visudo -cf "$tmp" > /dev/null || { rm -f "$tmp"; echo "sudoers inválido; nada instalado" >&2; exit 1; }
   install -m 0440 -o root -g root "$tmp" /etc/sudoers.d/deploy-accessgateway; rm -f "$tmp"
-  visudo -c > /dev/null && ok "sudoers instalado e validado: /etc/sudoers.d/deploy-accessgateway (0440)" || { rm -f /etc/sudoers.d/deploy-accessgateway; echo "sudoers global inválido; arquivo removido" >&2; exit 1; }
+  # Valida SOMENTE o arquivo instalado (visudo -cf). O `visudo -c` global também reprova arquivos de OUTROS projetos (ex.: modo 0640 em
+  # homeautomation-deploy); isso é registrado como aviso e nunca é corrigido aqui.
+  visudo -cf /etc/sudoers.d/deploy-accessgateway > /dev/null || { rm -f /etc/sudoers.d/deploy-accessgateway; echo "sudoers instalado inválido; arquivo removido" >&2; exit 1; }
+  ok "sudoers instalado e validado: /etc/sudoers.d/deploy-accessgateway (0440)"
+  if ! glob=$(visudo -c 2>&1); then say "AVISO (preexistente, não alterado): visudo -c global reporta: $(printf '%s' "$glob" | grep -v 'deploy-accessgateway' | head -n 3 | tr '\n' ' ')"; fi
 else
   install_file "$HERE/sudoers-deploy-accessgateway" "$(d /etc/sudoers.d/deploy-accessgateway)" 0440
 fi
