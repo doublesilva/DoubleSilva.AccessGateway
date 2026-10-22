@@ -14,7 +14,31 @@ secrets/
 # Saídas temporárias das validações locais
 .tmp/
 
-# Saídas de build .NET
-bin/
-obj/
+## User-specific files & Visual Studio cache (Root Level)
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+## Build outputs (Matches bin and obj inside your /src/ folder structure)
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+
+## Test results and performance counters
+BenchmarkDotNet.Artifacts/
 TestResults/
+*.trx
+*.vsp
+*.psess
+
+## Roslyn tool write lines
+*.atlmfc
+
+## Others
+.DS_Store
+Thumbs.db
