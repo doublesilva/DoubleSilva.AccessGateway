@@ -87,6 +87,12 @@ docker port accessgateway-app-accessgateway-api-1 8080/tcp | grep -q '^127.0.0.1
 docker exec accessgateway-app-accessgateway-bff-1 sh -c 'ls /run/secrets' 2> /dev/null | grep -qE 'db-|cpf|idempotency' && bad "BFF enxerga segredos da API" || ok "o BFF só enxerga o próprio segredo (bff-client.secret)"
 [ -z "$(docker ps -a --format '{{.Names}}' | grep -E 'worker' | grep "$ID" || true)" ] && ok "worker não existe" || bad "worker presente"
 
+echo "== 3b. post-deploy-check.sh (seções app, db e auth) contra o ambiente de laboratório"
+AGW_PD_DB_C="$ID-pg" bash deploy/server/pre-deploy/post-deploy-check.sh --verify app db auth > "$OUT/postdeploy.log" 2>&1 && ok "post-deploy-check: app, db e auth aprovados" || bad "post-deploy-check: $(grep FALHA "$OUT/postdeploy.log" | head -n 3)"
+grep -c '^\[ OK \]' "$OUT/postdeploy.log" | xargs -I{} printf '       %s verificações do post-deploy aprovadas
+' {} | tee -a "$OUT/run.log"
+grep -E 'forjado|alg=none|HS256|migrations aplicadas|CONNECT' "$OUT/postdeploy.log" | head -n 5 | sed 's/^/       /'
+
 echo "== 4. falha fechada: configuração inválida impede a partida (sem vazar valores)"
 sed 's#^AdminApi__Authentication__Issuer=.*#AdminApi__Authentication__Issuer=http://inseguro.invalid#' "$ETC/app/api.env" > "$OUT/bad-api.env"
 docker run --name "$ID-bad" --network "$ID-net" --env-file "$OUT/bad-api.env" -v "$APPW/secrets/api:/run/secrets:ro" -v "$APPW/tls:/etc/accessgateway/tls:ro" "accessgateway-admin-api:lab$$" > "$OUT/bad.log" 2>&1 && bad "API subiu com Issuer http" || ok "API recusa partir com Issuer não-https"

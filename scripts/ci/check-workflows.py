@@ -115,8 +115,12 @@ if dp:
         if uses_secrets and jn not in deploy_jobs:
             err(f"deploy.yml: job {jn} referencia secrets fora do job com ambiente protegido")
         if jn in deploy_jobs:
-            if "inputs.mode == 'deploy'" not in str(job.get("if", "")):
-                err("deploy.yml: o job de produção deve exigir mode == 'deploy'")
+            cond = str(job.get("if", ""))
+            if "inputs.mode == 'deploy'" not in cond or "inputs.mode == 'preflight'" not in cond or "validate-only" in cond:
+                err("deploy.yml: o job de produção deve rodar só em mode == 'deploy' ou 'preflight' (nunca em validate-only)")
+            for st in job.get("steps", []) or []:
+                if "--apply" in str(st.get("run", "")) and str(st.get("if", "")).replace(" ", "") != "inputs.mode=='deploy'":
+                    err("deploy.yml: o passo que executa --apply deve ter if: inputs.mode == 'deploy' (preflight nunca aplica)")
             if "needs" not in job:
                 err("deploy.yml: o job de produção deve depender de validação e build")
     if "concurrency" not in dp or "accessgateway-production" not in str(dp.get("concurrency")):

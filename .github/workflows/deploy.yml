@@ -4,8 +4,9 @@ name: Deploy AccessGateway
 # Nada neste repositório (push, merge, término da CI) dispara este workflow. Três jobs:
 #   validate  (sem secrets, sem ambiente)  entradas, ref permitido, commit alcançável e check ci-success do commit;
 #   build     (sem secrets, sem ambiente)  release reproduzível, efbundle das migrations, build das imagens e frontend; publica o artefato;
-#   deploy    (ambiente protegido)         só com mode=deploy: assina, envia e executa o contrato privilegiado do servidor (preflight -> apply).
-# mode=validate-only (padrão) nunca abre rede para o servidor, não lê secrets e não altera nada.
+#   deploy    (ambiente protegido)         mode=preflight: assina, envia a release ao STAGING e roda --plan/--diagnose/--preflight (nenhuma alteração em produção);
+#                                          mode=deploy: o mesmo e, só então, --apply (backup, migrations, roles, imagens, serviços, saúde).
+# mode=validate-only (padrão) nunca abre rede para o servidor, não lê secrets e não altera nada. Recomendado: validate-only -> preflight -> deploy, sempre com o MESMO commit_sha.
 # O worker de provisionamento NÃO é alvo de deploy e nunca é habilitado por este workflow.
 # Pré-requisitos de infraestrutura (servidor, Tailscale, environment, vars, secrets): docs/T09.10.1-ci-deploy.md, seção 8.
 on:
@@ -16,11 +17,12 @@ on:
         required: true
         type: string
       mode:
-        description: validate-only valida e constrói sem tocar no servidor; deploy implanta (exige aprovação do ambiente)
+        description: validate-only valida e constrói sem tocar no servidor; preflight envia a release ao staging e valida no servidor SEM alterar produção; deploy implanta
         required: true
         type: choice
         options:
           - validate-only
+          - preflight
           - deploy
         default: validate-only
       target:
@@ -44,7 +46,7 @@ permissions:
 # Um deploy por vez e nunca interrompido. Execuções validate-only não disputam a fila de produção.
 # Limitação do GitHub: com cancel-in-progress=false, um deploy ENFILEIRADO é substituído por outro mais novo enfileirado (o em execução nunca é cancelado).
 concurrency:
-  group: ${{ inputs.mode == 'deploy' && 'accessgateway-production' || format('accessgateway-validate-{0}', github.run_id) }}
+  group: ${{ inputs.mode != 'validate-only' && 'accessgateway-production' || format('accessgateway-validate-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -72,8 +74,8 @@ jobs:
           set -euo pipefail
           # Este repositório privado (plano gratuito) NÃO oferece revisores obrigatórios no environment: o segundo fator é o próprio workflow.
           # Em mode=deploy só o dono do repositório pode disparar (acrescente colaboradores aqui de forma explícita, se um dia existirem).
-          if [ "$MODE" = deploy ] && [ "$ACTOR" != "$OWNER" ]; then
-            echo "::error::Deploy de produção só pode ser disparado pelo dono do repositório ($OWNER)."
+          if [ "$MODE" != validate-only ] && [ "$ACTOR" != "$OWNER" ]; then
+            echo "::error::Preflight/Deploy de produção só podem ser disparados pelo dono do repositório ($OWNER)."
             exit 1
           fi
           if [[ ! "$GITHUB_REF" =~ ^refs/heads/(main|release/[A-Za-z0-9._-]+)$ ]]; then
@@ -222,7 +224,7 @@ jobs:
   deploy:
     name: Deploy production
     needs: [validate, build]
-    if: inputs.mode == 'deploy'
+    if: inputs.mode == 'deploy' || inputs.mode == 'preflight'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: accessgateway-production
@@ -344,12 +346,14 @@ jobs:
 
       # backup -> migrations -> identity-roles.sql -> imagens -> serviços -> saúde. Falha de saúde para os serviços do alvo e falha o job.
       - name: Apply
+        if: inputs.mode == 'deploy'
         shell: bash
         run: |
           ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
             "sudo -n /usr/local/sbin/deploy-accessgateway --apply '$DEPLOY_SHA' '$TARGET'"
 
       - name: Post-deploy health
+        if: inputs.mode == 'deploy'
         shell: bash
         run: |
           ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
@@ -369,6 +373,7 @@ jobs:
             echo "### AccessGateway production"
             echo "- Commit: \`$DEPLOY_SHA\`"
             echo "- Alvo: \`$TARGET\`"
+            echo "- Modo: \`${{ inputs.mode }}\` $([ "${{ inputs.mode }}" = deploy ] && echo '(implantado)' || echo '(preflight aprovado; NADA foi alterado em produção)')"
             echo "- Worker permanece desabilitado (fora do escopo deste workflow)"
           } >> "$GITHUB_STEP_SUMMARY"
 
