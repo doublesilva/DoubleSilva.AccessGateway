@@ -1,4 +1,4 @@
-# /etc/accessgateway/deploy/deploy.conf (root:root 0644, sem segredos) — lido pelo contrato deploy-accessgateway. T09.10.3.
+# /etc/accessgateway/deploy/deploy.conf (root:root; 0644 na instalação, 0600 após provision-postgres.sh; sem segredos) — lido pelo contrato deploy-accessgateway. T09.10.3.
 COMPOSE_FILE=/etc/accessgateway/deploy/compose.yml
 SIGNING_PUBKEY=/etc/accessgateway/deploy/release-signing-public.pem
 BACKUP_DIR=/var/backups/accessgateway-db
@@ -9,7 +9,7 @@ BFF_HEALTH_URL=http://127.0.0.1:5800/bff/user
 PG_CLIENT_IMAGE=postgres:17-alpine
 # Dono do banco (aplica migrations e identity-roles.sql). A senha fica em ARQUIVO root-only; o arquivo ainda NÃO existe.
 DB_OWNER=agw_owner
-DB_OWNER_PASSWORD_FILE=/etc/accessgateway/deploy/secrets/db-owner.pw
+DB_OWNER_PASSWORD_FILE=/etc/accessgateway/deploy/db-owner.pw
 # PENDENTE (dependem do PostgreSQL exclusivo do AccessGateway, ainda não criado): defina-os quando o banco existir.
 # Enquanto faltarem, `--preflight`/`--apply` falham fechados ("DB_HOST: parameter null or not set").
 # O banco escuta em loopback (o host e o cliente em rede do host o alcançam); nada é publicado na LAN.

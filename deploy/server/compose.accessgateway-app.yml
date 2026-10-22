@@ -61,10 +61,11 @@ services:
       start_period: 20s
 
 networks:
-  # Rede própria e privada (bridge). O PostgreSQL exclusivo do AccessGateway, quando existir, entra nesta rede (docs/T09.10.3, seção 7).
+  # Rede do módulo (bridge), CRIADA E DONA do projeto accessgateway-db (T09.10.4): suba o PostgreSQL antes. O PostgreSQL responde nela como
+  # "accessgateway-postgres:5432". Aqui é só referenciada.
   app:
     name: accessgateway_app
-    internal: false
+    external: true
   # Rede já existente do LLDAP (somente para a API alcançar o LDAPS). A rede e seus contêineres NÃO são alterados.
   lldap:
     name: accessgateway_default

@@ -48,7 +48,7 @@ DB_NAME=agw_lab
 DB_PORT=15432
 PG_CLIENT_IMAGE=postgres:17-alpine
 EOC
-chmod 644 "$W/conf/deploy.conf" "$W/conf/compose.yml" "$W/conf/pub.pem"
+chmod 640 "$W/conf/deploy.conf"; chmod 644 "$W/conf/compose.yml" "$W/conf/pub.pem"
 
 # --- stubs (PATH do contrato é fixo: /usr/bin primeiro; os stubs ficam em /usr/local/lab-bin e o contrato os enxerga via links em /usr/bin, criados no setup) ---
 export CALLS="$LOG" W_DIR="$W" STUB_SERVICES="accessgateway-api accessgateway-bff" STUB_HTTP=200
@@ -92,7 +92,9 @@ expect_fail "manifesto acima do limite recusado" "excede o limite" $C --prefligh
 
 echo "== configuração"
 mk_stage "$SHA"
-chmod 666 "$W/conf/deploy.conf"; expect_fail "deploy.conf gravável por outros recusado" "gravável" $C --preflight "$SHA"; chmod 644 "$W/conf/deploy.conf"
+chmod 666 "$W/conf/deploy.conf"; expect_fail "deploy.conf gravável por outros recusado" "gravável" $C --preflight "$SHA"; chmod 640 "$W/conf/deploy.conf"
+chmod 644 "$W/conf/deploy.conf"; expect_fail "deploy.conf legível por outros recusado (exige 0600/0640)" "permissões abertas" $C --preflight "$SHA"; chmod 600 "$W/conf/deploy.conf"; run_ok $C --preflight "$SHA" > /dev/null 2>&1 && ok "deploy.conf 0600 aceito" || bad "deploy.conf 0600"
+chmod 640 "$W/conf/db.pw"; expect_fail "senha do banco legível pelo grupo recusada (exige 0600/0400)" "permissões abertas" $C --preflight "$SHA"; chmod 600 "$W/conf/db.pw"
 chmod 666 "$W/conf/pub.pem"; expect_fail "chave pública gravável recusada" "gravável" $C --preflight "$SHA"; chmod 644 "$W/conf/pub.pem"
 chmod 666 "$W/conf/compose.yml"; expect_fail "compose gravável recusado" "gravável" $C --preflight "$SHA"; chmod 644 "$W/conf/compose.yml"
 cp "$W/conf/deploy.conf" "$W/conf/deploy.conf.ok"; sed -i '/^DB_HOST=/d;/^DB_NAME=/d' "$W/conf/deploy.conf"

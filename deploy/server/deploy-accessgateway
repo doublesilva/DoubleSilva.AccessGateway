@@ -67,6 +67,13 @@ require_trusted_file() {
   (( (8#$mode & 0022) == 0 )) || die "arquivo gravável por grupo/outros: $p"
 }
 
+# Sem acesso por "outros" (e por grupo, conforme a máscara): senha 0600/0400; deploy.conf 0600/0640.
+require_private_file() {
+  local p=$1 mask=${2:-0077} mode
+  mode=$(stat -c '%a' -- "$p")
+  (( (8#$mode & mask) == 0 )) || die "permissões abertas demais em $p (modo $mode)"
+}
+
 load_conf() {
   require_trusted_file "$CONF"
   # shellcheck disable=SC1090
@@ -76,6 +83,8 @@ load_conf() {
   require_trusted_file "$COMPOSE_FILE"
   require_trusted_file "$SIGNING_PUBKEY"
   require_trusted_file "$DB_OWNER_PASSWORD_FILE"
+  require_private_file "$DB_OWNER_PASSWORD_FILE"   # senha: 0600/0400
+  require_private_file "$CONF" 0037                # deploy.conf: 0600/0640 (sem leitura por outros)
   [[ "$DB_HOST$DB_NAME$DB_OWNER" =~ ^[A-Za-z0-9._-]+$ ]] || die "DB_HOST/DB_NAME/DB_OWNER com caracteres inválidos"
   [[ "$DB_PORT" =~ ^[0-9]{2,5}$ ]] || die "DB_PORT inválida"
   [[ "$PG_CLIENT_IMAGE" =~ ^[A-Za-z0-9._/:@-]+$ ]] || die "PG_CLIENT_IMAGE inválida"
