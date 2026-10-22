@@ -64,7 +64,7 @@ chmod 755 /usr/bin/docker /usr/bin/curl
 setpriv --reuid=1000 --regid=1000 --clear-groups bash /repo/tests/deploy-server/inner.sh
 '
 git show 9da4a9f:deploy/server/deploy-accessgateway > "$OUT/contrato-9da4a9f" 2> /dev/null || : > "$OUT/contrato-9da4a9f"   # contrato do primeiro Deploy (falhou em /run noexec)
-sed -i 's/$//' "$OUT/contrato-9da4a9f"
+sed -i 's/\x0D$//' "$OUT/contrato-9da4a9f"
 # /run e um filesystem de ESTADO sem exec como no Home Server: /noexec-run (área de confiança) e /noexec-state (para provar a falha cedo)
 docker run --rm --name "$ID-lab" --network none --tmpfs /noexec-run:rw,noexec,nosuid,mode=1777 --tmpfs /noexec-state:rw,noexec,nosuid,mode=1777 -v "$HOST_REPO:/repo:ro" -v "$HOST_REPO/$OUT/contrato-9da4a9f:/old/deploy-accessgateway:ro" "$SDK" bash -c "$SETUP" > "$OUT/contract.log" 2>&1 \
   && ok "contrato: todas as verificações do laboratório passaram" || bad "contrato: veja $OUT/contract.log"
