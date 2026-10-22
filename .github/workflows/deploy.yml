@@ -1,0 +1,382 @@
+name: Deploy AccessGateway
+
+# T09.10.1 — Deploy INDEPENDENTE da CI: acionamento exclusivamente manual (workflow_dispatch), com o commit escolhido explicitamente.
+# Nada neste repositório (push, merge, término da CI) dispara este workflow. Três jobs:
+#   validate  (sem secrets, sem ambiente)  entradas, ref permitido, commit alcançável e check ci-success do commit;
+#   build     (sem secrets, sem ambiente)  release reproduzível, efbundle das migrations, build das imagens e frontend; publica o artefato;
+#   deploy    (ambiente protegido)         mode=preflight: assina, envia a release ao STAGING e roda --plan/--diagnose/--preflight (nenhuma alteração em produção);
+#                                          mode=deploy: o mesmo e, só então, --apply (backup, migrations, roles, imagens, serviços, saúde).
+# mode=validate-only (padrão) nunca abre rede para o servidor, não lê secrets e não altera nada. Recomendado: validate-only -> preflight -> deploy, sempre com o MESMO commit_sha.
+# O worker de provisionamento NÃO é alvo de deploy e nunca é habilitado por este workflow.
+# Pré-requisitos de infraestrutura (servidor, Tailscale, environment, vars, secrets): docs/T09.10.1-ci-deploy.md, seção 8.
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: SHA completo (40 hex) do commit a publicar. Deve estar na história do ref escolhido e ter ci-success verde
+        required: true
+        type: string
+      mode:
+        description: validate-only valida e constrói sem tocar no servidor; preflight envia a release ao staging e valida no servidor SEM alterar produção; deploy implanta
+        required: true
+        type: choice
+        options:
+          - validate-only
+          - preflight
+          - deploy
+        default: validate-only
+      target:
+        description: Componentes (o worker nunca é alvo). Migrations e identity-roles.sql rodam quando o alvo inclui a API
+        required: true
+        type: choice
+        options:
+          - api+bff
+          - api
+          - bff
+        default: api+bff
+      confirm:
+        description: Somente para mode=deploy - repita os 12 primeiros caracteres do commit_sha
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# Um deploy por vez e nunca interrompido. Execuções validate-only não disputam a fila de produção.
+# Limitação do GitHub: com cancel-in-progress=false, um deploy ENFILEIRADO é substituído por outro mais novo enfileirado (o em execução nunca é cancelado).
+concurrency:
+  group: ${{ inputs.mode != 'validate-only' && 'accessgateway-production' || format('accessgateway-validate-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate inputs and CI gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      sha: ${{ steps.inputs.outputs.sha }}
+    steps:
+      - name: Validate inputs
+        id: inputs
+        shell: bash
+        env:
+          DEPLOY_SHA: ${{ inputs.commit_sha }}
+          MODE: ${{ inputs.mode }}
+          TARGET: ${{ inputs.target }}
+          CONFIRM: ${{ inputs.confirm }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # Este repositório privado (plano gratuito) NÃO oferece revisores obrigatórios no environment: o segundo fator é o próprio workflow.
+          # Em mode=deploy só o dono do repositório pode disparar (acrescente colaboradores aqui de forma explícita, se um dia existirem).
+          if [ "$MODE" != validate-only ] && [ "$ACTOR" != "$OWNER" ]; then
+            echo "::error::Preflight/Deploy de produção só podem ser disparados pelo dono do repositório ($OWNER)."
+            exit 1
+          fi
+          if [[ ! "$GITHUB_REF" =~ ^refs/heads/(main|release/[A-Za-z0-9._-]+)$ ]]; then
+            echo "::error::O workflow só pode ser executado a partir de main ou release/* (recebido: $GITHUB_REF)."
+            exit 1
+          fi
+          if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha deve ser um SHA Git completo, minúsculo, de 40 caracteres."
+            exit 1
+          fi
+          case "$TARGET" in api+bff | api | bff) ;; *) echo "::error::target inválido."; exit 1 ;; esac
+          if [ "$MODE" = deploy ] && [ "$CONFIRM" != "${DEPLOY_SHA:0:12}" ]; then
+            echo "::error::Confirmação ausente ou incorreta: informe os 12 primeiros caracteres do commit_sha."
+            exit 1
+          fi
+          echo "sha=$DEPLOY_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout dispatched ref
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Commit exists and is part of the dispatched ref
+        shell: bash
+        env:
+          DEPLOY_SHA: ${{ steps.inputs.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "$DEPLOY_SHA^{commit}" || { echo "::error::Commit $DEPLOY_SHA não existe neste repositório."; exit 1; }
+          git merge-base --is-ancestor "$DEPLOY_SHA" HEAD || { echo "::error::Commit $DEPLOY_SHA não pertence à história de $GITHUB_REF."; exit 1; }
+
+      - name: Verify ci-success for the selected commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ steps.inputs.outputs.sha }}
+        run: |
+          set -euo pipefail
+          response="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/commits/$DEPLOY_SHA/check-runs?per_page=100")"
+          check="$(printf '%s' "$response" | jq -c '[.check_runs[] | select(.name == "ci-success") | select(.app.slug == "github-actions")] | sort_by(.id) | last // empty')"
+          if [ -z "$check" ]; then
+            echo "::error::Nenhum check ci-success encontrado para o commit $DEPLOY_SHA (a CI precisa ter rodado nele)."
+            exit 1
+          fi
+          status="$(printf '%s' "$check" | jq -r '.status')"
+          conclusion="$(printf '%s' "$check" | jq -r '.conclusion // ""')"
+          echo "ci-success: status=$status conclusion=${conclusion:-none}"
+          if [ "$status" != completed ] || [ "$conclusion" != success ]; then
+            echo "::error::O commit $DEPLOY_SHA não possui ci-success concluído com sucesso."
+            exit 1
+          fi
+          {
+            echo "### Gate de deploy"
+            echo "- Commit: \`$DEPLOY_SHA\`"
+            echo "- Modo: \`${{ inputs.mode }}\` / alvo: \`${{ inputs.target }}\`"
+            echo "- ci-success: **success**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build release artifacts
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DEPLOY_SHA: ${{ needs.validate.outputs.sha }}
+    steps:
+      - name: Checkout selected commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.15.0
+          cache: npm
+          cache-dependency-path: src/AccessGateway.Web/package-lock.json
+
+      - name: Workflow guard on the selected commit
+        run: |
+          pip install --quiet pyyaml==6.0.2
+          python3 scripts/ci/check-workflows.py
+
+      - name: Reproducible release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+          bash scripts/build-release.sh "$DEPLOY_SHA" "$RUNNER_TEMP/out"
+          mkdir -p dist-artifacts
+          cp "$RUNNER_TEMP/out/accessgateway-${DEPLOY_SHA:0:12}.tar.gz" dist-artifacts/accessgateway-release.tar.gz
+
+      - name: EF migrations bundle (linux-x64, not executed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet tool restore
+          dotnet restore src/AccessGateway.Identity.Persistence --runtime linux-x64
+          dotnet ef migrations bundle --project src/AccessGateway.Identity.Persistence --configuration Release \
+            --self-contained --target-runtime linux-x64 --output dist-artifacts/efbundle --force
+
+      - name: Frontend (typecheck, tests, build)
+        working-directory: src/AccessGateway.Web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Image builds (validation only, nothing is pushed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --file Dockerfile.admin-api --tag accessgateway-admin-api:release .
+          docker build --file Dockerfile.bff --tag accessgateway-bff:release .
+          # O worker é construído apenas como verificação; este workflow nunca o implanta nem o habilita.
+          docker build --file Dockerfile.identity-worker --tag accessgateway-identity-worker:release .
+
+      - name: Hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist-artifacts
+          sha256sum accessgateway-release.tar.gz efbundle | tee SHA256SUMS
+          {
+            echo "### Artefatos de \`$DEPLOY_SHA\`"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: accessgateway-release-${{ needs.validate.outputs.sha }}
+          path: dist-artifacts/
+          retention-days: 14
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy production
+    needs: [validate, build]
+    if: inputs.mode == 'deploy' || inputs.mode == 'preflight'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: accessgateway-production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEPLOY_HOST: ${{ vars.ACCESSGATEWAY_DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.ACCESSGATEWAY_DEPLOY_USER }}
+      EXPECTED_FINGERPRINT: ${{ vars.ACCESSGATEWAY_SSH_HOST_FINGERPRINT }}
+      TAILSCALE_TAG: ${{ vars.ACCESSGATEWAY_TAILSCALE_TAG }}
+      DEPLOY_SHA: ${{ needs.validate.outputs.sha }}
+      TARGET: ${{ inputs.target }}
+    steps:
+      - name: Validate configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for pair in ACCESSGATEWAY_DEPLOY_HOST:DEPLOY_HOST ACCESSGATEWAY_DEPLOY_USER:DEPLOY_USER ACCESSGATEWAY_SSH_HOST_FINGERPRINT:EXPECTED_FINGERPRINT ACCESSGATEWAY_TAILSCALE_TAG:TAILSCALE_TAG; do
+            env_name="${pair#*:}"
+            if [ -z "${!env_name}" ]; then
+              echo "::error::Variable ${pair%%:*} não configurada no ambiente accessgateway-production."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Checkout selected commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 1
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: accessgateway-release-${{ needs.validate.outputs.sha }}
+          path: artifacts
+
+      - name: Verify artifact hashes
+        run: cd artifacts && sha256sum --check --strict SHA256SUMS
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: ${{ vars.ACCESSGATEWAY_TAILSCALE_TAG }}
+          ping: ${{ vars.ACCESSGATEWAY_DEPLOY_HOST }}
+
+      - name: Configure SSH (host key pinned by fingerprint)
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          if [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::error::Secret DEPLOY_SSH_KEY vazio ou indisponível no ambiente."
+            exit 1
+          fi
+          (umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" | sed 's/\r$//' > ~/.ssh/id_ed25519)
+          ssh-keygen -y -P '' -f ~/.ssh/id_ed25519 > /dev/null 2>&1 || { echo "::error::DEPLOY_SSH_KEY inválida ou com passphrase."; exit 1; }
+          scanned="$(mktemp)"
+          ssh-keyscan -t ed25519 -T 10 "$DEPLOY_HOST" > "$scanned"
+          test "$(grep -cv '^#' "$scanned")" = 1
+          actual="$(ssh-keygen -lf "$scanned" -E sha256 | awk '{print $2}')"
+          expected="$(printf '%s' "$EXPECTED_FINGERPRINT" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          echo "Fingerprint recebido: $actual"
+          [ "$actual" = "$expected" ] || { echo "::error::Fingerprint SSH divergente."; exit 1; }
+          grep -v '^#' "$scanned" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          rm -f "$scanned"
+
+      - name: Verify server contract (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" 'bash -se' << 'REMOTE'
+          set -euo pipefail
+          test -d /srv/accessgateway-deploy || { echo "::error::Diretório ausente: /srv/accessgateway-deploy"; exit 1; }
+          test -x /usr/local/sbin/deploy-accessgateway || { echo "::error::Contrato ausente: /usr/local/sbin/deploy-accessgateway"; exit 1; }
+          protocol="$(sudo -n /usr/local/sbin/deploy-accessgateway --protocol-version 2>&1)" || { echo "::error::sudo não interativo indisponível: $protocol"; exit 1; }
+          test "$protocol" = 1 || { echo "::error::Protocolo incompatível (esperado 1, recebido: $protocol)"; exit 1; }
+          echo "Contrato OK (protocolo $protocol), usuário $(id -un)"
+          REMOTE
+
+      - name: Sign release manifest
+        shell: bash
+        env:
+          DEPLOY_RELEASE_SIGNING_KEY: ${{ secrets.DEPLOY_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$DEPLOY_RELEASE_SIGNING_KEY" ] || { echo "::error::Secret DEPLOY_RELEASE_SIGNING_KEY vazio ou indisponível."; exit 1; }
+          signing_key="$RUNNER_TEMP/release-signing-key.pem"
+          trap 'rm -f "$signing_key"' EXIT
+          (umask 077 && printf '%s\n' "$DEPLOY_RELEASE_SIGNING_KEY" | sed 's/\r$//' > "$signing_key")
+          openssl pkey -in "$signing_key" -check -noout > /dev/null 2>&1 || { echo "::error::Chave de assinatura inválida."; exit 1; }
+          printf 'protocol=1\ncommit=%s\nrelease_sha256=%s\nefbundle_sha256=%s\n' "$DEPLOY_SHA" \
+            "$(sha256sum artifacts/accessgateway-release.tar.gz | awk '{print $1}')" \
+            "$(sha256sum artifacts/efbundle | awk '{print $1}')" > artifacts/accessgateway-release-manifest.txt
+          openssl dgst -sha256 -sign "$signing_key" -out artifacts/accessgateway-release-manifest.sig artifacts/accessgateway-release-manifest.txt
+
+      - name: Upload release to staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          scp -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            artifacts/accessgateway-release.tar.gz artifacts/efbundle \
+            artifacts/accessgateway-release-manifest.txt artifacts/accessgateway-release-manifest.sig \
+            "$DEPLOY_USER@$DEPLOY_HOST:/srv/accessgateway-deploy/"
+
+      - name: Preflight (read-only on the server)
+        shell: bash
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "sudo -n /usr/local/sbin/deploy-accessgateway --plan '$DEPLOY_SHA' '$TARGET' && sudo -n /usr/local/sbin/deploy-accessgateway --diagnose && sudo -n /usr/local/sbin/deploy-accessgateway --preflight '$DEPLOY_SHA' '$TARGET'"
+
+      # backup -> migrations -> identity-roles.sql -> imagens -> serviços -> saúde. Falha de saúde para os serviços do alvo e falha o job.
+      - name: Apply
+        if: inputs.mode == 'deploy'
+        shell: bash
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "sudo -n /usr/local/sbin/deploy-accessgateway --apply '$DEPLOY_SHA' '$TARGET'"
+
+      - name: Post-deploy health
+        if: inputs.mode == 'deploy'
+        shell: bash
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "sudo -n /usr/local/sbin/deploy-accessgateway --health"
+
+      - name: Server status after a failure (read-only)
+        if: failure()
+        shell: bash
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "sudo -n /usr/local/sbin/deploy-accessgateway --status" || true
+          echo "::warning::Recuperação: docs/T09.10.1-ci-deploy.md, seção 6 (backup pré-migration, reexecução do deploy com o commit anterior)."
+
+      - name: Summary
+        run: |
+          {
+            echo "### AccessGateway production"
+            echo "- Commit: \`$DEPLOY_SHA\`"
+            echo "- Alvo: \`$TARGET\`"
+            echo "- Modo: \`${{ inputs.mode }}\` $([ "${{ inputs.mode }}" = deploy ] && echo '(implantado)' || echo '(preflight aprovado; NADA foi alterado em produção)')"
+            echo "- Worker permanece desabilitado (fora do escopo deste workflow)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup
+        if: always()
+        run: rm -rf ~/.ssh/id_ed25519 artifacts
