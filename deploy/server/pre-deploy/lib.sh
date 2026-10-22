@@ -17,3 +17,19 @@ finish() { # <rotulo>
 PYTHON_IMAGE='python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1'
 PG_IMAGE='postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24'
 AUTHELIA_IMAGE='authelia/authelia@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54'
+
+# ---- verificações compartilhadas (T09.10.6, correções após a primeira execução no servidor) ----
+# O Authelia 4.39 exige state com NO MÍNIMO 8 caracteres; um state curto faz TODOS os clientes válidos serem redirecionados com error=invalid_state.
+OIDC_STATE=t091006check
+# Hash do BLOCO de um cliente OIDC (do "- client_id: '<cliente>'" até o próximo cliente OU o fim do arquivo), sem comentários, linhas em branco e linhas "- client_id:".
+# O hash não depende do que vem DEPOIS do bloco (outro cliente acrescentado, comentário, fim de arquivo).
+client_block_hash() { # <arquivo> <cliente>
+  sed -n "/^      - client_id: '$2'\$/,/^      - client_id: /p" "$1" | grep -vE '^[[:space:]]*(#|$)' | grep -v '^      - client_id: ' | sha256sum | cut -d' ' -f1
+}
+# Tamanho (bytes) de UM arquivo dentro de um snapshot do restic, ou vazio se o caminho EXATO não está no snapshot. Exige a função R (restic) do chamador.
+# restic >= 0.16: "ls <snapshot> <diretório>" lista só os filhos imediatos; subpastas exigem --recursive. Sem ele, um dump em .../daily/ "não existe".
+snap_file_size() { # <snapshot> <caminho-exato-do-arquivo>
+  local flag=()
+  R ls --help 2>&1 | grep -q -- '--recursive' && flag=(--recursive)
+  R ls -l "${flag[@]}" "$1" "$(dirname "$2")" 2> /dev/null | awk -v p="$2" '$NF == p {print $4; exit}'
+}

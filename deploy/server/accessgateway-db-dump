@@ -49,9 +49,13 @@ case "$MODE" in
     docker exec "$T" pg_restore -U postgres -d restored --no-owner --no-acl /restore/d.dump 2> /tmp/agw-restore.err || { tail -n 3 /tmp/agw-restore.err; die "restauração falhou"; }
     q="select md5(string_agg(table_schema||'.'||table_name, ',' order by table_schema, table_name)) || ' ' || count(*) from information_schema.tables where table_schema not in ('pg_catalog','information_schema')"
     a=$(docker exec "$CONTAINER" psql -U agw_admin -d "$DB" -X -At -c "$q"); b=$(docker exec "$T" psql -U postgres -d restored -X -At -c "$q")
-    [ "$a" = "$b" ] && ok "estrutura restaurada idêntica à do banco vivo (${b##* } tabelas/visões)" || die "estrutura divergente (origem=$a restaurado=$b)"
-    qm="select count(*) from identity.__ef_migrations_history"
-    [ "$(docker exec "$CONTAINER" psql -U agw_admin -d "$DB" -X -At -c "$qm")" = "$(docker exec "$T" psql -U postgres -d restored -X -At -c "$qm")" ] && ok "histórico de migrations restaurado igual" || die "histórico de migrations divergente"
+    [ "$a" = "$b" ] || die "estrutura divergente (origem=$a restaurado=$b)"
+    if [ -z "$a" ] || [ "${a##* }" = 0 ]; then ok "estrutura restaurada idêntica: banco INICIAL vazio (nenhuma tabela/visão fora dos catálogos)"; else ok "estrutura restaurada idêntica à do banco vivo (${b##* } tabelas/visões)"; fi
+    # Banco inicial (antes do primeiro Deploy) NÃO tem o histórico de migrations: "ausente" nos dois lados é um estado válido (to_regclass não falha quando a tabela não existe).
+    # (a contagem vai por query_to_xml: texto avaliado só quando o ramo roda; um SELECT direto falharia na análise quando a tabela não existe)
+    qm="select case when to_regclass('identity.__ef_migrations_history') is null then 'ausente' else (xpath('/row/c/text()', query_to_xml('select count(*) as c from identity.__ef_migrations_history', false, true, '')))[1]::text end"
+    ma=$(docker exec "$CONTAINER" psql -U agw_admin -d "$DB" -X -At -c "$qm"); mb=$(docker exec "$T" psql -U postgres -d restored -X -At -c "$qm")
+    if [ "$ma" = "$mb" ]; then if [ "$ma" = ausente ]; then ok "sem histórico de migrations nos dois lados: banco inicial vazio, estado válido (antes do primeiro Deploy)"; else ok "histórico de migrations restaurado igual ($ma migrations)"; fi; else die "histórico de migrations divergente (origem=$ma restaurado=$mb)"; fi
     ra=$(docker exec "$CONTAINER" psql -U agw_admin -d "$DB" -X -At -c "select coalesce(sum((xpath('/row/c/text()', query_to_xml('select count(*) as c from '||format('%I.%I', table_schema, table_name), false, true, '')))[1]::text::int),0) from information_schema.tables where table_schema='identity' and table_type='BASE TABLE'")
     rb=$(docker exec "$T" psql -U postgres -d restored -X -At -c "select coalesce(sum((xpath('/row/c/text()', query_to_xml('select count(*) as c from '||format('%I.%I', table_schema, table_name), false, true, '')))[1]::text::int),0) from information_schema.tables where table_schema='identity' and table_type='BASE TABLE'")
     [ "$ra" = "$rb" ] && ok "total de linhas das tabelas do esquema identity igual (origem=$ra restaurado=$rb)" || die "contagem de linhas diverge ($ra x $rb) — dados criados depois do dump são esperados; repita logo após --dump"

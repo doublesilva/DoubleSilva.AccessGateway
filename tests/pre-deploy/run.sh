@@ -67,4 +67,54 @@ run_g --create-group --member diego > "$OUT/lg.log" || true; grep -q "grupo gate
 g_has "já existia" --create-group --member diego && echo "[PASS] idempotente (grupo e membro já existentes)" || { echo "[FAIL] idempotência"; res=1; }
 g_has "gateway-admin tem 1 membro(s): diego" && echo "[PASS] --check mostra o membro para conferência" || { echo "[FAIL] membros"; res=1; }
 [ "$(gq '{"query":"{ groups { displayName } }"}' | grep -o '"displayName"' | wc -l)" = 4 ] && echo "[PASS] nenhum outro grupo foi criado ou alterado (3 nativos do LLDAP + gateway-admin)" || { echo "[FAIL] contagem de grupos"; res=1; }
-exit $res
+
+# ---- parte 3: correções da primeira execução no servidor (T09.10.6) ----
+echo "== verificador do backup contra o restic REAL (0.16.4, a mesma versão do servidor)"
+. deploy/server/pre-deploy/lib.sh
+RID="agwrestic$$"
+# shellcheck disable=SC2317
+cleanup3() { docker volume rm "$RID-repo" "$RID-dumps" "$RID-keys" > /dev/null 2>&1 || true; }
+trap 'cleanup3; cleanup2' EXIT
+RESTIC=restic/restic:0.16.4
+for v in repo dumps keys; do docker volume create "$RID-$v" > /dev/null; done
+docker run --rm -v "$RID-dumps:/var/backups/accessgateway-db" -v "$RID-keys:/etc/accessgateway/app/secrets/api" --entrypoint sh "$RESTIC" -c '
+  mkdir -p /var/backups/accessgateway-db/daily /etc/accessgateway/app/secrets/api/cpf-encryption
+  head -c 4321 /dev/urandom > /var/backups/accessgateway-db/daily/accessgateway-20261022T171348Z.dump
+  head -c 44 /dev/urandom | base64 -w0 > /etc/accessgateway/app/secrets/api/cpf-encryption/k2026a.key
+  head -c 44 /dev/urandom | base64 -w0 > /etc/accessgateway/app/secrets/api/cpf-hmac.key
+  head -c 44 /dev/urandom | base64 -w0 > /etc/accessgateway/app/secrets/api/idempotency-hmac.key'
+echo "restic-senha-de-laboratorio" | docker run --rm -i -v "$RID-repo:/repo" --entrypoint sh "$RESTIC" -c 'cat > /repo/.pw'
+R() { docker run --rm -e RESTIC_PASSWORD_FILE=/repo/.pw -e RESTIC_REPOSITORY=/repo/r -v "$RID-repo:/repo" -v "$RID-dumps:/var/backups/accessgateway-db:ro" -v "$RID-keys:/etc/accessgateway/app/secrets/api:ro" "$RESTIC" "$@"; }
+R init > /dev/null 2>&1 && R backup --tag lab /var/backups/accessgateway-db /etc/accessgateway/app/secrets/api > /dev/null 2>&1 && echo "[PASS] repositório restic real criado e snapshot de laboratório feito" || { echo "[FAIL] restic de laboratório"; res=1; }
+SNAP=$(R snapshots --tag lab --compact | grep -E '^[0-9a-f]{8} ' | tail -n 1 | cut -d' ' -f1)
+DUMPF=/var/backups/accessgateway-db/daily/accessgateway-20261022T171348Z.dump
+old=$(R ls "$SNAP" /var/backups/accessgateway-db 2> /dev/null | grep -c '\.dump$' || true)
+[ "$old" = 0 ] && echo "[PASS] CAUSA REPRODUZIDA: 'restic ls <snap> <dir>' SEM --recursive não vê o dump em daily/ (contagem antiga = $old)" || { echo "[FAIL] não reproduziu a causa (contagem=$old)"; res=1; }
+[ "$(R ls --recursive "$SNAP" /var/backups/accessgateway-db 2> /dev/null | grep -c '\.dump$')" = 1 ] && echo "[PASS] com --recursive o dump aparece (1)" || { echo "[FAIL] --recursive"; res=1; }
+sz=$(snap_file_size "$SNAP" "$DUMPF")
+[ "$sz" = 4321 ] && echo "[PASS] snap_file_size devolve o tamanho exato do dump no snapshot ($sz bytes)" || { echo "[FAIL] snap_file_size: '$sz'"; res=1; }
+[ -z "$(snap_file_size "$SNAP" /var/backups/accessgateway-db/daily/accessgateway-inexistente.dump)" ] && echo "[PASS] dump que NÃO pertence ao snapshot não é aceito (caminho exato)" || { echo "[FAIL] aceitou dump inexistente"; res=1; }
+[ -z "$(snap_file_size "$SNAP" /var/backups/accessgateway-db/accessgateway-20261022T171348Z.dump)" ] && echo "[PASS] caminho parecido, mas errado (fora de daily/), não é aceito" || { echo "[FAIL] aceitou caminho errado"; res=1; }
+[ "$(snap_file_size "$SNAP" /etc/accessgateway/app/secrets/api/cpf-encryption/k2026a.key)" = 60 ] && [ "$(snap_file_size "$SNAP" /etc/accessgateway/app/secrets/api/cpf-hmac.key)" = 60 ] && echo "[PASS] as chaves também são conferidas por caminho exato e tamanho" || { echo "[FAIL] chaves"; res=1; }
+# novo dump DEPOIS do snapshot (tamanho/arquivo diferente do snapshot) deve ser reprovado
+docker run --rm -v "$RID-dumps:/var/backups/accessgateway-db" --entrypoint sh "$RESTIC" -c 'head -c 999 /dev/urandom > /var/backups/accessgateway-db/daily/accessgateway-20261023T000000Z.dump'
+[ -z "$(snap_file_size "$SNAP" /var/backups/accessgateway-db/daily/accessgateway-20261023T000000Z.dump)" ] && echo "[PASS] dump criado depois do snapshot NÃO consta nele (prova de pertinência)" || { echo "[FAIL] dump posterior aceito"; res=1; }
+
+echo "== Authelia: causa dos clientes 'rejeitados' e da divergência de saldo360"
+. deploy/server/pre-deploy/lib.sh
+git show 06a4efd~1:authelia/configuration.ldap.yml > "$OUT/instalado.yml" 2> /dev/null || git show HEAD:authelia/configuration.ldap.yml > "$OUT/instalado.yml"
+cp authelia/configuration.ldap.yml "$OUT/novo.yml"
+ok_blocks=1; for cl in homeautomation-panel homeautomation-outhome jarvis-home saldo360; do [ "$(client_block_hash "$OUT/instalado.yml" "$cl")" = "$(client_block_hash "$OUT/novo.yml" "$cl")" ] || ok_blocks=0; done
+[ "$ok_blocks" = 1 ] && echo "[PASS] os 4 clientes existentes (inclusive saldo360, o último do arquivo) têm bloco idêntico entre o instalado e o novo" || { echo "[FAIL] bloco divergente"; res=1; }
+[ "$(client_block_hash "$OUT/novo.yml" gateway-admin-bff)" != "$(client_block_hash "$OUT/instalado.yml" gateway-admin-bff)" ] && echo "[PASS] o cliente novo só existe no arquivo novo" || { echo "[FAIL] cliente novo"; res=1; }
+sed "/client_id: 'saldo360'/,/^      - client_id: 'gateway-admin-bff'/ s#'https://saldo360.home.doublesilva.com/signin-oidc'#'https://outro.invalid/signin-oidc'#" "$OUT/novo.yml" > "$OUT/mut.yml"
+[ "$(client_block_hash "$OUT/mut.yml" saldo360)" != "$(client_block_hash "$OUT/instalado.yml" saldo360)" ] && echo "[PASS] (mutação) alterar o redirect do saldo360 é DETECTADO" || { echo "[FAIL] mutação não detectada"; res=1; }
+# a lógica ANTIGA (sed '$d' com intervalo até o próximo cliente) divergia só no saldo360: documentado e reproduzido
+oldlogic() { sed -n "/client_id: '$2'/,/^      - client_id:/p" "$1" | sed '$d' | sha256sum; }
+[ "$(oldlogic "$OUT/instalado.yml" saldo360)" != "$(oldlogic "$OUT/novo.yml" saldo360)" ] && [ "$(oldlogic "$OUT/instalado.yml" saldo360 | cut -c1-4)" != "" ] && echo "[PASS] CAUSA REPRODUZIDA: a comparação antiga acusava divergência no saldo360 (o último cliente corria até o fim do arquivo e perdia a última linha)" || { echo "[FAIL] causa não reproduzida"; res=1; }
+# state do OIDC: o Authelia exige >= 8 caracteres; toda sonda do roteiro deve usar um state válido
+bad_state=0; for st in $(grep -o 'state=[A-Za-z0-9]*' deploy/server/pre-deploy/authelia-client.sh | cut -d= -f2) "$OIDC_STATE"; do [ "${#st}" -ge 8 ] || bad_state=1; done
+[ "$bad_state" = 0 ] && echo "[PASS] todos os 'state' das sondas OIDC têm >= 8 caracteres (Authelia 4.39 recusa menos com error=invalid_state)" || { echo "[FAIL] state curto"; res=1; }
+git diff --quiet HEAD -- authelia 2> /dev/null || true
+echo "RESULTADO correções: $([ "${res:-0}" = 0 ] && echo OK || echo FALHAS)"
+exit "${res:-0}"

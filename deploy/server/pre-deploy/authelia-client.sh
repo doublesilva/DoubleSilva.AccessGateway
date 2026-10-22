@@ -34,14 +34,14 @@ recreate() { dc up -d --no-deps --force-recreate authelia > /dev/null 2>&1 && wa
 c() { curl -sS --max-time 10 --cacert "$CA" --connect-to auth.home.doublesilva.com:443:127.0.0.1:443 "$@"; }
 VERIFIER=$(head -c 48 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'); CHALLENGE=$(printf '%s' "$VERIFIER" | openssl dgst -sha256 -binary | base64 | tr '+/' '-_' | tr -d '=\n')
 urlenc() { python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
-authorize() { c -o /dev/null -w '%{http_code} %{redirect_url}' "$AUTH/api/oidc/authorization?client_id=$1&redirect_uri=$(urlenc "$2")&response_type=code&scope=openid&state=t091006&code_challenge=$CHALLENGE&code_challenge_method=S256" || echo 000; }
+authorize() { c -o /dev/null -w '%{http_code} %{redirect_url}' "$AUTH/api/oidc/authorization?client_id=$1&redirect_uri=$(urlenc "$2")&response_type=code&scope=openid&state=t091006check&code_challenge=$CHALLENGE&code_challenge_method=S256" || echo 000; }
 accepted() { [[ "$(authorize "$1" "$2")" == 30[23]" $AUTH/?flow=openid_connect&flow_id="* ]]; }
 # PAR com client_secret_post: o segredo vai ao curl por STDIN (config), lido do arquivo; nunca por argv. Segredo "errado" para o controle negativo.
 par() { # <arquivo-do-segredo|-> -> código HTTP
   local secret=segredo-errado-proposital
   [ "$1" = - ] || secret=$(tr -d '\r\n' < "$1" | sed 's/[\\"]/\\&/g')
   { printf 'data-urlencode = "client_id=gateway-admin-bff"\n'; printf 'data-urlencode = "client_secret=%s"\n' "$secret"; printf 'data-urlencode = "redirect_uri=%s"\n' "$REDIRECT"
-    printf 'data = "response_type=code&scope=openid%%20profile%%20email%%20groups&state=t091006&code_challenge=%s&code_challenge_method=S256"\n' "$CHALLENGE"; } \
+    printf 'data = "response_type=code&scope=openid%%20profile%%20email%%20groups&state=t091006check&code_challenge=%s&code_challenge_method=S256"\n' "$CHALLENGE"; } \
     | c --config - -o /dev/null -w '%{http_code}' "$AUTH/api/oidc/pushed-authorization-request" || echo 000
 }
 validate() { # <arquivo-ldap> -> validate-config com os segredos REAIS, em memória (cópia em tmpfs do contêiner), sem rede, com o digest NOVO
@@ -78,7 +78,7 @@ D=$(diff "$CONF_L" "$NEW_L" || true); REMOVED=$(grep -E '^<' <<< "$D" || true)
 nc_old=$(grep -c '^      - client_id:' "$CONF_L" || true); nc_new=$(grep -c '^      - client_id:' "$NEW_L" || true)
 if [ "$nc_new" = "$((nc_old + 1))" ] || { [ "$(sha "$CONF_L")" = "$H_NEW_L" ] && [ "$nc_new" = "$nc_old" ]; }; then ok "exatamente 1 cliente acrescentado ($nc_old -> $nc_new); os existentes permanecem"; else bad "contagem de clientes inesperada ($nc_old -> $nc_new)"; fi
 for cl in homeautomation-panel homeautomation-outhome jarvis-home saldo360; do
-  diff <(sed -n "/client_id: '$cl'/,/^      - client_id:/p" "$CONF_L" | sed '$d') <(sed -n "/client_id: '$cl'/,/^      - client_id:/p" "$NEW_L" | sed '$d') > /dev/null && ok "cliente $cl: bloco idêntico" || bad "cliente $cl alterado"
+  [ "$(client_block_hash "$CONF_L" "$cl")" = "$(client_block_hash "$NEW_L" "$cl")" ] && ok "cliente $cl: bloco idêntico entre o instalado e o novo" || bad "cliente $cl alterado"
 done
 
 echo "== 2. digest e segredo do BFF"

@@ -48,6 +48,11 @@ done
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) echo "[SKIP] modos de arquivo (NTFS): verificados no Linux/servidor" ;; *) [ "$(stat -c %a "$C")" = 600 ] && ok "deploy.conf 0600" || bad "modo do deploy.conf" ;; esac
 
 echo "== 4. migrations + identity-roles.sql pelo dono sem privilégios globais (rede interna)"
+echo "== 3a. dump e restauração do banco INICIAL (provisionado, ainda SEM esquema nem histórico de migrations) — o estado de produção antes do primeiro Deploy"
+export AGW_BACKUP_DIR="$PWD/$OUT/backups-inicial"
+bash deploy/server/accessgateway-db-dump --dump > "$OUT/dump0.log" 2>&1 && ok "dump do banco inicial gerado e verificado" || bad "dump inicial: $(tail -n 2 "$OUT/dump0.log")"
+bash deploy/server/accessgateway-db-dump --restore-test > "$OUT/restore0.log" 2>&1 && ok "restauração do banco inicial concluída (sem erro)" || bad "restore-test inicial: $(tail -n 3 "$OUT/restore0.log")"
+grep -q "banco INICIAL vazio" "$OUT/restore0.log" && grep -q "sem histórico de migrations nos dois lados: banco inicial vazio, estado válido" "$OUT/restore0.log" && ok "banco inicial vazio e ausência do histórico de migrations tratados como estado VÁLIDO" || bad "relatório do banco inicial: $(cat "$OUT/restore0.log")"
 BUNDLE=.tmp/t09.10.1/bundle/efbundle
 if [ ! -x "$BUNDLE" ]; then
   mkdir -p .tmp/t09.10.1/clean .tmp/t09.10.1/bundle; git archive HEAD | tar -x -C .tmp/t09.10.1/clean

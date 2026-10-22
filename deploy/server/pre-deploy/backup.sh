@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib.sh
 . "$HERE/pre-deploy/lib.sh"
 MODE=${1:---check}
-case "$MODE" in --check | --apply) ;; *) echo "uso: backup.sh --check | --apply" >&2; exit 2 ;; esac
+case "$MODE" in --check | --apply | --verify) ;; *) echo "uso: backup.sh --check | --apply | --verify [id-do-snapshot]" >&2; exit 2 ;; esac
 need_root
 CONF=/etc/home-server-backup/backup.conf; NEWPATH=/var/backups/accessgateway-db; CPFDIR=/etc/accessgateway/app/secrets/api/cpf-encryption
 DUMP=/usr/local/sbin/accessgateway-db-dump; UNITDIR=/etc/systemd/system
@@ -35,6 +35,30 @@ last=$(R snapshots --tag "$BACKUP_TAG" --compact 2> /dev/null | grep -E '^[0-9a-
 [ -x "$DUMP" ] && ok "$DUMP já instalado" || say "PENDENTE: instalar $DUMP"
 systemctl is-enabled accessgateway-db-dump.timer > /dev/null 2>&1 && ok "timer do dump habilitado" || say "PENDENTE: habilitar accessgateway-db-dump.timer"
 df -h "$BACKUP_MOUNT" /var/backups 2> /dev/null | tail -n 2 | sed "s/^/       /" || true
+verify_snapshot() { # usa $snap e $f (dump mais recente em disco)
+  say "snapshot mais recente: $snap"
+  # O dump gerado NESTA execução tem de estar no snapshot com o MESMO caminho e o MESMO tamanho (listagem recursiva: o dump fica em .../daily/).
+  sz=$(snap_file_size "$snap" "$f")
+  [ -n "$sz" ] && [ "$sz" = "$(stat -c %s "$f")" ] && ok "o dump ${f#"$NEWPATH"/} ($sz bytes) pertence ao snapshot $snap (caminho e tamanho idênticos)" || bad "o dump $f NÃO está no snapshot $snap (ou tem outro tamanho): snapshot='${sz:-ausente}' disco='$(stat -c %s "$f")'"
+  nk=0; for k in "$CPFDIR"/*.key /etc/accessgateway/app/secrets/api/cpf-hmac.key /etc/accessgateway/app/secrets/api/idempotency-hmac.key; do
+    s=$(snap_file_size "$snap" "$k"); [ -n "$s" ] && [ "$s" = "$(stat -c %s "$k")" ] && nk=$((nk + 1)) || bad "chave ${k#/etc/accessgateway/app/secrets/api/} ausente do snapshot ou com outro tamanho"
+  done
+  [ "$nk" -ge 3 ] && ok "snapshot contém as $nk chaves (cifra do CPF, HMAC do CPF, HMAC da idempotência) com caminho e tamanho idênticos aos vivos" || bad "chaves ausentes do snapshot"
+  T=$(mktemp -d /root/.agw-restore.XXXXXX); trap 'find "$T" -type f -exec shred -u {} + 2> /dev/null; rm -rf "$T"' EXIT
+  R restore "$snap" --target "$T" --include "$CPFDIR" --include /etc/accessgateway/app/secrets/api/cpf-hmac.key --include /etc/accessgateway/app/secrets/api/idempotency-hmac.key > /dev/null 2>&1 && ok "chaves restauradas do restic para diretório temporário (0700 root)" || bad "restauração das chaves"
+  okall=1; for k in "$CPFDIR"/*.key /etc/accessgateway/app/secrets/api/cpf-hmac.key /etc/accessgateway/app/secrets/api/idempotency-hmac.key; do
+    [ -f "$k" ] && [ "$(sha "$k")" = "$(sha "$T$k" 2> /dev/null || echo x)" ] || okall=0
+  done
+  [ "$okall" = 1 ] && ok "chaves do CPF/HMAC/idempotência restauradas = vivas (hash idêntico; conteúdo não impresso)" || bad "chaves restauradas divergem das vivas"
+  find "$T" -type f -exec shred -u {} + 2> /dev/null; rm -rf "$T"; trap - EXIT; ok "diretório temporário de restauração destruído (shred)"
+}
+
+if [ "$MODE" = --verify ]; then
+  # Somente leitura: NÃO faz dump nem snapshot. Confere o dump mais recente em disco e as chaves contra o snapshot informado (ou o mais recente da tag).
+  f=$(ls -1t "$NEWPATH"/daily/accessgateway-*.dump 2> /dev/null | head -n 1); [ -n "$f" ] || { bad "nenhum dump em $NEWPATH/daily"; finish backup; }
+  snap=${2:-$(R snapshots --tag "$BACKUP_TAG" --compact | grep -E '^[0-9a-f]{8} ' | tail -n 1 | cut -d' ' -f1)}
+  verify_snapshot; finish backup-verify
+fi
 [ "$MODE" = --apply ] || { say "CHECK concluído: nada foi alterado."; finish backup; }
 [ "$FAIL" = 0 ] || { echo "RECUSADO: corrija as falhas acima antes do --apply"; exit 1; }
 
@@ -65,17 +89,6 @@ f=$(ls -1t "$NEWPATH"/daily/accessgateway-*.dump | head -n 1)
 echo "== snapshot do restic e provas de recuperação"
 systemctl start home-server-backup.service && ok "home-server-backup.service concluído (snapshot executado)" || bad "snapshot falhou (veja: journalctl -u home-server-backup)"
 snap=$(R snapshots --tag "$BACKUP_TAG" --compact | grep -E '^[0-9a-f]{8} ' | tail -n 1 | cut -d' ' -f1)
-say "snapshot mais recente: $snap"
-n_dumps=$(R ls "$snap" "$NEWPATH" 2> /dev/null | grep -c '\.dump$' || true)
-[ "$n_dumps" -ge 1 ] && ok "snapshot contém $n_dumps dump(s) em $NEWPATH" || bad "nenhum dump no snapshot"
-n_keys=$(R ls "$snap" "$CPFDIR" 2> /dev/null | grep -c '\.key$' || true)
-[ "$n_keys" -ge 1 ] && ok "snapshot contém $n_keys chave(s) de cifra do CPF" || bad "chaves do CPF ausentes do snapshot"
-T=$(mktemp -d /root/.agw-restore.XXXXXX); trap 'find "$T" -type f -exec shred -u {} + 2> /dev/null; rm -rf "$T"' EXIT
-R restore "$snap" --target "$T" --include "$CPFDIR" --include /etc/accessgateway/app/secrets/api/cpf-hmac.key --include /etc/accessgateway/app/secrets/api/idempotency-hmac.key > /dev/null 2>&1 && ok "chaves restauradas do restic para diretório temporário (0700 root)" || bad "restauração das chaves"
-okall=1; for k in "$CPFDIR"/*.key /etc/accessgateway/app/secrets/api/cpf-hmac.key /etc/accessgateway/app/secrets/api/idempotency-hmac.key; do
-  [ -f "$k" ] && [ "$(sha "$k")" = "$(sha "$T$k" 2> /dev/null || echo x)" ] || okall=0
-done
-[ "$okall" = 1 ] && ok "chaves do CPF/HMAC/idempotência restauradas = vivas (hash idêntico; conteúdo não impresso)" || bad "chaves restauradas divergem das vivas"
-find "$T" -type f -exec shred -u {} + 2> /dev/null; rm -rf "$T"; trap - EXIT; ok "diretório temporário de restauração destruído (shred)"
+verify_snapshot
 say "Cópia OFFLINE das chaves: sudo bash deploy/server/pre-deploy/keys-export.sh --export <arquivo> (procedimento em docs/T09.10.6)"
 finish backup
