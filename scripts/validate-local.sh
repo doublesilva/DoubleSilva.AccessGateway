@@ -128,7 +128,7 @@ EOF
   local digest
   digest=$(docker run --rm --network none "$AUTHELIA_IMAGE" authelia crypto hash generate pbkdf2 --variant sha512 --password ficticio-somente-teste \
     | sed -n 's/^Digest: //p')
-  for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360; do printf '%s' "$digest" > "$d/oidc/clients/$c.digest"; done
+  for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360 gateway-admin-bff; do printf '%s' "$digest" > "$d/oidc/clients/$c.digest"; done
   local hash
   hash=$(docker run --rm --network none "$AUTHELIA_IMAGE" authelia crypto hash generate argon2 --password ficticio-somente-teste | sed -n 's/^Digest: //p')
   printf 'users:\n  teste:\n    disabled: false\n    displayname: "Teste"\n    password: "%s"\n    groups:\n      - "home-admin"\n' "$hash" \
@@ -692,7 +692,7 @@ check_lint() {
       infra/restore-drill/restore-drill.sh infra/lldap-monitor/install.sh infra/lldap-monitor/lldap-health-push \
       tests/deploy-homeautomation/*.sh infra/deploy-homeautomation/install.sh \
       infra/accessgateway-status-sync/accessgateway-status-sync infra/accessgateway-status-sync/install.sh \
-      deploy/server/deploy-accessgateway deploy/server/install-deploy-infra.sh deploy/server/provision-postgres.sh deploy/server/prepare-app-config.sh deploy/server/check-caddy-candidate.sh deploy/server/accessgateway-db-dump tests/deploy-server/*.sh tests/postgres-provision/*.sh tests/app-config/*.sh \
+      deploy/server/deploy-accessgateway deploy/server/install-deploy-infra.sh deploy/server/provision-postgres.sh deploy/server/prepare-app-config.sh deploy/server/check-caddy-candidate.sh deploy/server/accessgateway-db-dump deploy/server/pre-deploy/*.sh tests/pre-deploy/*.sh tests/caddy-route/*.sh tests/deploy-server/*.sh tests/postgres-provision/*.sh tests/app-config/*.sh \
       infra/home-server-backup/backup-home-server infra/home-server-backup/tests/*.sh \
       > "$TMP/shellcheck.out" 2>&1; then
     ok "shellcheck (scripts, infra e testes)"

@@ -94,7 +94,7 @@ CLIENT_SECRET=$(rnd)
 docker run --rm --network none -v "$ROOT/secrets/authelia/oidc:/o" -e CS="$CLIENT_SECRET" --entrypoint sh "$AUTHELIA_IMAGE" -c '
   authelia crypto pair rsa generate --bits 2048 --directory /o --file.private-key jwks-rsa.key --file.public-key jwks-rsa.pub >/dev/null &&
   d=$(authelia crypto hash generate pbkdf2 --variant sha512 --password "$CS" | sed -n "s/^Digest: //p") &&
-  for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360; do printf %s "$d" > /o/clients/$c.digest; done'
+  for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360 gateway-admin-bff; do printf %s "$d" > /o/clients/$c.digest; done'
 hash_of() { docker run --rm --network none "$AUTHELIA_IMAGE" authelia crypto hash generate argon2 --password "$1" | sed -n 's/^Digest: //p'; }
 # diego (admin, SEM e-mail, como na produção), maria (usuária, com e-mail), ana (desativada no arquivo);
 # joao e rita (usuários ativos migrados em modo prompt: senha digitada)

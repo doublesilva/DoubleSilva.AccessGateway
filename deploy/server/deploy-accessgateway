@@ -4,6 +4,7 @@
 #
 #   deploy-accessgateway --protocol-version          imprime 1
 #   deploy-accessgateway --plan <sha> [alvo]         imprime a sequência; NENHUM efeito
+#   deploy-accessgateway --diagnose                  somente leitura, SEM release: ambiente, banco, segredos, rede, backup, conectividade com o Authelia (T09.10.6)
 #   deploy-accessgateway --preflight <sha>           somente leitura: assinatura, hashes, arquivos, compose, banco alcançável
 #   deploy-accessgateway --apply <sha> [alvo]        preflight + backup + migrations + identity-roles.sql + imagens + serviços + saúde
 #   deploy-accessgateway --health                    saúde de API e BFF (somente leitura)
@@ -20,6 +21,7 @@ readonly SAFE_PATH='/usr/sbin:/usr/bin:/sbin:/bin'
 export PATH="$SAFE_PATH"
 
 readonly PROTOCOL=1
+readonly PYTHON_IMAGE='python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1'
 readonly ALLOWED_SERVICES=(accessgateway-api accessgateway-bff)
 # Caminhos fixos. Só um processo NÃO root (testes) pode redirecioná-los; via sudo (root) as variáveis de ambiente são ignoradas.
 CONF=/etc/accessgateway/deploy/deploy.conf
@@ -223,12 +225,64 @@ apply() {
   echo "deploy OK ${sha:0:12} (alvo: $target); worker permanece desabilitado"
 }
 
+# Diagnóstico SOMENTE LEITURA do ambiente (T09.10.6): não precisa de release, não escreve nada, não inicia serviços, não aplica migrations.
+# Imprime [ OK ]/[FALHA] por verificação e sai com código diferente de zero se alguma falhar.
+diagnose() {
+  local fails=0 q res f probe issuer
+  d_ok() { printf '[ OK ] %s\n' "$1"; }
+  d_bad() { printf '[FALHA] %s\n' "$1"; fails=$((fails + 1)); }
+  [ "$(id -u)" = 0 ] || [ -n "${AGW_DEPLOY_CONF:-}" ] || die "execute como root (via sudo)"
+  STEP="configuração"; load_conf
+  d_ok "deploy.conf, compose, chave pública e arquivo de senha: dono e modos corretos"
+  openssl pkey -pubin -in "$SIGNING_PUBKEY" -noout -text 2> /dev/null | grep -qE 'Public-Key: \((3072|4096) bit\)' && d_ok "chave pública de assinatura: RSA >= 3072 bits" || d_bad "chave pública inválida ou fraca"
+  [ -d "$STAGE" ] && { [ -w "$STAGE" ] || [ "$(id -u)" = 0 ]; } && d_ok "staging existe: $STAGE" || d_bad "staging ausente: $STAGE"
+  [ "$(df -Pk "$STAGE" | awk 'NR==2{print int($4/1048576)}')" -ge 5 ] && d_ok "espaço livre >= 5 GB no staging" || d_bad "menos de 5 GB livres no staging"
+  compose config --quiet && d_ok "compose válido" || d_bad "compose inválido"
+  for f in $(compose config --services); do case " ${ALLOWED_SERVICES[*]} " in *" $f "*) ;; *) d_bad "serviço não permitido no compose: $f" ;; esac; done
+  d_ok "serviços do compose restritos a API e BFF (worker ausente)"
+  for f in api.env bff.env secrets/api/db-api-ro.pw secrets/api/db-api.pw secrets/api/db-invite.pw secrets/api/db-authz.pw secrets/api/idempotency-hmac.key secrets/api/cpf-hmac.key secrets/bff/bff-client.secret tls/gateway-ca.pem; do
+    [ -f "$APP_ETC/$f" ] && [ ! -L "$APP_ETC/$f" ] || d_bad "arquivo de configuração ausente: $f"
+  done
+  ls "$APP_ETC"/secrets/api/cpf-encryption/*.key > /dev/null 2>&1 && d_ok "configuração da aplicação completa (env, 4 senhas de papel, chaves do CPF/idempotência, segredo do BFF, CA)" || d_bad "chave de cifra do CPF ausente"
+  for f in accessgateway_app accessgateway_default; do docker network inspect "$f" > /dev/null 2>&1 && d_ok "rede Docker $f existe" || d_bad "rede Docker $f ausente"; done
+  q="select concat_ws('|', has_database_privilege(current_user, current_database(), 'CREATE')::int, (select (rolsuper or rolcreaterole or rolcreatedb)::int from pg_roles where rolname = current_user), (select count(*) from pg_roles where rolname in ('agw_api_ro','agw_api','agw_invite','agw_authz') and rolcanlogin), (select count(*) from pg_roles where rolname in ('agw_worker','agw_monitor') and not rolcanlogin), (select count(*) from pg_namespace where nspname = 'identity'))"
+  PG_MOUNTS=()
+  res=$(pgtool psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_OWNER" -d "$DB_NAME" -X -At -c "$q" 2> /dev/null || true)
+  if [ -z "$res" ]; then d_bad "banco inalcançável como $DB_OWNER (${DB_HOST}:${DB_PORT}/${DB_NAME})"; else
+    d_ok "PostgreSQL alcançável como $DB_OWNER por SCRAM e arquivo de senha"
+    IFS='|' read -r c_priv adm login nolog sch <<< "$res"
+    [ "$c_priv" = 1 ] && d_ok "o dono tem CREATE no banco (pode criar o esquema identity nas migrations)" || d_bad "o dono não pode criar o esquema"
+    [ "$adm" = 0 ] && d_ok "o dono NÃO tem SUPERUSER/CREATEROLE/CREATEDB" || d_bad "o dono tem privilégios globais"
+    [ "$login" = 4 ] && d_ok "4 papéis da aplicação com LOGIN (agw_api_ro, agw_api, agw_invite, agw_authz)" || d_bad "papéis com LOGIN: $login (esperado 4)"
+    [ "$nolog" = 2 ] && d_ok "agw_worker e agw_monitor sem LOGIN (worker desabilitado)" || d_bad "worker/monitor com LOGIN ou ausentes"
+    [ "$sch" = 0 ] && d_ok "esquema identity ainda não existe (será criado pelas migrations do primeiro Deploy)" || d_ok "esquema identity já existe (migrations anteriores aplicadas)"
+  fi
+  [ -d "$BACKUP_DIR" ] && [ "$(stat -c %a "$BACKUP_DIR")" = 700 ] && d_ok "BACKUP_DIR existe com modo 0700" || d_bad "BACKUP_DIR ausente ou com modo diferente de 0700"
+  f=$(ls -1t "$BACKUP_DIR"/daily/accessgateway-*.dump 2> /dev/null | head -n 1 || true)
+  if [ -n "$f" ] && [ "$(find "$f" -mmin -2880 | wc -l)" = 1 ]; then d_ok "dump de menos de 48 h presente"; else d_bad "nenhum dump recente em $BACKUP_DIR/daily (o backup precisa existir ANTES do primeiro Deploy)"; fi
+  issuer=$(sed -n 's/^AdminApi__Authentication__Issuer=//p' "$APP_ETC/api.env" 2> /dev/null | head -n 1)
+  probe='import http.client,json,socket,ssl,sys
+h=sys.argv[1]
+c=ssl.create_default_context(cafile="/ca.pem")
+k=http.client.HTTPSConnection(h,443,timeout=8,context=c)
+k.request("GET","/.well-known/openid-configuration")
+r=k.getresponse()
+sys.exit(0 if r.status==200 and json.loads(r.read()).get("issuer")==sys.argv[2] else 1)'
+  if [[ "$issuer" =~ ^https://[a-z0-9.-]+$ ]] && docker run --rm --network accessgateway_app --read-only --cap-drop ALL --memory 64m -v "$APP_ETC/tls/gateway-ca.pem:/ca.pem:ro" "${PYTHON_IMAGE:-python:3-slim}" python -c "$probe" "${issuer#https://}" "$issuer" > /dev/null 2>&1; then
+    d_ok "contêiner temporário em accessgateway_app alcança $issuer (DNS, TCP 443, cadeia e nome TLS com a CA da aplicação, emissor OIDC confere)"
+  else d_bad "contêiner em accessgateway_app NÃO alcança/valida $issuer (firewall: pre-deploy/firewall.sh)"; fi
+  for f in 5700 5800; do ss -ltnH 2> /dev/null | awk '{print $4}' | grep -qE "[:.]$f$" && d_bad "porta $f já em uso" || d_ok "porta $f livre"; done
+  [ "$(docker ps -a --format '{{.Names}}' | grep -cE 'accessgateway-(api|bff)|worker' || true)" = 0 ] && d_ok "API, BFF e worker não existem/não estão em execução" || d_bad "serviço de aplicação presente"
+  [ "$fails" = 0 ] && echo "diagnóstico OK: ambiente pronto para o preflight com release" || { echo "diagnóstico: $fails FALHA(S)"; return 1; }
+}
+
 case "${1:-}" in
   --protocol-version) echo "$PROTOCOL" ;;
   --plan) need_sha "${2:-}"; need_target "${3:-}"; plan "$2" "${3:-api+bff}" ;;
+  --diagnose) diagnose ;;
   --preflight) need_sha "${2:-}"; need_target "${3:-}"; preflight "$2" "${3:-api+bff}" ;;
   --apply) need_sha "${2:-}"; need_target "${3:-}"; apply "$2" "${3:-api+bff}" ;;
   --health) load_conf; health && echo "saudável" ;;
   --status) load_conf; echo "implantado: $(cat "$STATE_DIR/deployed-sha" 2> /dev/null || echo nenhum)"; compose ps ;;
-  *) die "uso: deploy-accessgateway --protocol-version | --plan <sha> [alvo] | --preflight <sha> | --apply <sha> [alvo] | --health | --status" ;;
+  *) die "uso: deploy-accessgateway --protocol-version | --plan <sha> [alvo] | --diagnose | --preflight <sha> [alvo] | --apply <sha> [alvo] | --health | --status" ;;
 esac

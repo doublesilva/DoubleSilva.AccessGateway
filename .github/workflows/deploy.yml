@@ -66,8 +66,16 @@ jobs:
           MODE: ${{ inputs.mode }}
           TARGET: ${{ inputs.target }}
           CONFIRM: ${{ inputs.confirm }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+          # Este repositório privado (plano gratuito) NÃO oferece revisores obrigatórios no environment: o segundo fator é o próprio workflow.
+          # Em mode=deploy só o dono do repositório pode disparar (acrescente colaboradores aqui de forma explícita, se um dia existirem).
+          if [ "$MODE" = deploy ] && [ "$ACTOR" != "$OWNER" ]; then
+            echo "::error::Deploy de produção só pode ser disparado pelo dono do repositório ($OWNER)."
+            exit 1
+          fi
           if [[ ! "$GITHUB_REF" =~ ^refs/heads/(main|release/[A-Za-z0-9._-]+)$ ]]; then
             echo "::error::O workflow só pode ser executado a partir de main ou release/* (recebido: $GITHUB_REF)."
             exit 1
@@ -332,7 +340,7 @@ jobs:
         shell: bash
         run: |
           ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            "sudo -n /usr/local/sbin/deploy-accessgateway --plan '$DEPLOY_SHA' '$TARGET' && sudo -n /usr/local/sbin/deploy-accessgateway --preflight '$DEPLOY_SHA' '$TARGET'"
+            "sudo -n /usr/local/sbin/deploy-accessgateway --plan '$DEPLOY_SHA' '$TARGET' && sudo -n /usr/local/sbin/deploy-accessgateway --diagnose && sudo -n /usr/local/sbin/deploy-accessgateway --preflight '$DEPLOY_SHA' '$TARGET'"
 
       # backup -> migrations -> identity-roles.sql -> imagens -> serviços -> saúde. Falha de saúde para os serviços do alvo e falha o job.
       - name: Apply

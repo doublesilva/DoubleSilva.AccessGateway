@@ -150,6 +150,23 @@ mk_stage "$SHA"; : > "$LOG"; exec 8> "$W/state/deploy.lock"; flock -n 8
 out=$($C --apply "$SHA" 2>&1); rc=$?; exec 8>&-
 [ "$rc" != 0 ] && printf '%s' "$out" | grep -q "outro deploy" && ok "deploy concorrente recusado (flock)" || bad "lock (rc=$rc)"
 
+echo "== diagnose (somente leitura, sem release)"
+mkdir -p "$W/app/tls" "$W/app/secrets/api/cpf-encryption" "$W/backup/daily"; printf x > "$W/app/tls/gateway-ca.pem"; printf x > "$W/app/secrets/api/cpf-encryption/k.key"
+printf 'AdminApi__Authentication__Issuer=https://auth.lab.test
+' > "$W/app/api.env"; chmod 700 "$W/backup"; printf d > "$W/backup/daily/accessgateway-20260101T000000Z.dump"
+: > "$LOG"; STUB_PSQL_OUT='1|0|4|2|0' $C --diagnose > "$W/diag.txt" 2>&1; rc=$?
+[ "$rc" = 0 ] && grep -q "diagnóstico OK" "$W/diag.txt" && ok "--diagnose aprova o ambiente completo (sem release)" || { bad "--diagnose (rc=$rc)"; grep FALHA "$W/diag.txt"; }
+! grep -qE "efbundle|pg_dump|compose.* (up|build)|identity-roles" "$LOG" && ok "--diagnose não aplica migrations, não faz backup nem inicia serviços" || bad "--diagnose teve efeito"
+STUB_PSQL_OUT='1|1|4|2|0' $C --diagnose 2>&1 | grep -q "o dono tem privilégios globais" && ok "dono com privilégio global é reprovado" || bad "dono privilegiado aceito"
+STUB_PSQL_OUT='1|0|2|2|0' $C --diagnose 2>&1 | grep -q "papéis com LOGIN: 2" && ok "papéis sem LOGIN suficiente são reprovados" || bad "papéis"
+STUB_PSQL_OUT='0|0|4|2|0' $C --diagnose 2>&1 | grep -q "o dono não pode criar o esquema" && ok "dono sem CREATE no banco é reprovado" || bad "CREATE"
+STUB_PROBE=1 $C --diagnose 2>&1 | grep -q "NÃO alcança/valida" && ok "falha de conectividade/TLS com o Authelia é reprovada" || bad "probe"
+rm -f "$W/backup/daily"/*.dump; $C --diagnose 2>&1 | grep -q "nenhum dump recente" && ok "sem dump recente é reprovado" || bad "dump ausente aceito"
+printf d > "$W/backup/daily/accessgateway-20260101T000000Z.dump"
+chmod 755 "$W/backup"; $C --diagnose 2>&1 | grep -q "BACKUP_DIR ausente ou com modo" && ok "BACKUP_DIR fora de 0700 é reprovado" || bad "modo do BACKUP_DIR"; chmod 700 "$W/backup"
+mv "$W/app/secrets/api/db-api.pw" "$W/app/secrets/api/x"; $C --diagnose 2>&1 | grep -q "arquivo de configuração ausente: secrets/api/db-api.pw" && ok "segredo ausente é reprovado" || bad "segredo ausente"; mv "$W/app/secrets/api/x" "$W/app/secrets/api/db-api.pw"
+expect_fail "sudoers/contrato: modo desconhecido continua recusado" "uso:" $C --diagnose-tudo
+
 echo "== health/status"
 run_ok $C --health | grep -q saudável && ok "--health saudável" || bad "--health"
 STUB_HTTP=500 $C --health > /dev/null 2>&1 && bad "--health com 500 deveria falhar" || ok "--health falha com API 500"

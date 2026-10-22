@@ -48,7 +48,7 @@ CLIENT_SECRET=$(rnd)
 docker run --rm --network none -v "$ROOT/secrets/authelia/oidc:/o" -e CS="$CLIENT_SECRET" --entrypoint sh "$AUTHELIA_IMAGE" -c '
   authelia crypto pair rsa generate --bits 2048 --directory /o --file.private-key jwks-rsa.key --file.public-key jwks-rsa.pub >/dev/null &&
   d=$(authelia crypto hash generate pbkdf2 --variant sha512 --password "$CS" | sed -n "s/^Digest: //p") &&
-  for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360; do printf %s "$d" > /o/clients/$c.digest; done'
+  for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360 gateway-admin-bff; do printf %s "$d" > /o/clients/$c.digest; done'
 docker volume create "$ID-build" >/dev/null
 lab_build
 

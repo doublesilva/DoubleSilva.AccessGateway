@@ -29,6 +29,7 @@ cat > /usr/bin/docker <<"EOS"
 #!/bin/bash
 case "$*" in
   *"config --quiet"*) exit 0 ;;
+  "network inspect"*) exit 0 ;;
   *"config --services"*) printf "%s
 " $STUB_SERVICES; exit 0 ;;
 esac
@@ -37,14 +38,18 @@ if [ "$1" = run ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
       -v) rest=${2#*:}; map[${rest%%:*}]=${2%%:*}; shift 2 ;;
-      psql|pg_dump|pg_restore) tool=$1; shift; break ;;
+      psql|pg_dump|pg_restore|python) tool=$1; shift; break ;;
       *) shift ;;
     esac
   done
   echo "dockerrun ${orig%% $tool*}" >> "$CALLS"
+  [ "$tool" != python ] || { echo "python $*" >> "$CALLS"; exit "${STUB_PROBE:-0}"; }
   [ -f "${map[/run/pgpass]:-/nonexistent}" ] || { echo "sem pgpass montado" >&2; exit 1; }
   cp "${map[/run/pgpass]}" "$W_DIR/pgpass.seen"
   echo "$tool $*" >> "$CALLS"
+  [ "$tool" != python ] || exit "${STUB_PROBE:-0}"
+  [ "$tool" != psql ] || case "$*" in *concat_ws*) printf "%s
+" "${STUB_PSQL_OUT:-1|0|4|2|0}"; exit 0 ;; esac
   [ "$tool" = pg_dump ] && { while [ $# -gt 0 ]; do [ "$1" = -f ] && { echo dump > "${map[/backup]}/${2#/backup/}"; break; }; shift; done; }
   exit 0
 fi

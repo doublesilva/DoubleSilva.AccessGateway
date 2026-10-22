@@ -108,25 +108,22 @@ AD="$OUT/authelia"; mkdir -p "$AD/secrets/oidc/clients" "$AD/data"
 docker run --rm --network none -v "$HOST_REPO/$AD/secrets/oidc:/o" "$AUTHELIA_IMAGE" authelia crypto pair rsa generate --bits 2048 --directory /o --file.private-key jwks-rsa.key --file.public-key jwks-rsa.pub > /dev/null
 for n in JWT_SECRET SESSION_SECRET STORAGE_ENCRYPTION_KEY LDAP_PASSWORD; do od -An -tx1 -N48 /dev/urandom | tr -d ' \n' > "$AD/secrets/$n"; done; od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$AD/secrets/oidc/hmac_secret"
 for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360 gateway-admin-bff; do cp "$ETC/app/authelia/gateway-admin-bff.digest" "$AD/secrets/oidc/clients/$c.digest"; done
-cat > "$AD/merge.py" << 'PY'
-import re
-base = open('/repo/authelia/configuration.ldap.yml', encoding='utf-8').read()
-snip = open('/repo/deploy/server/authelia-accessgateway-client.yml.example', encoding='utf-8').read()
-policy = "      accessgateway:\n        access_token:\n          - 'groups'\n"
-client = snip[snip.index("      - client_id: 'gateway-admin-bff'"):]
-assert "claims_policies:" in base and "accessgateway:" not in base
-base = base.replace("    claims_policies:\n", "    claims_policies:\n" + policy, 1)
-base = base.rstrip('\n') + '\n\n' + client
-open('/w/configuration.yml', 'w', encoding='utf-8').write(base)
-PY
-docker run --rm --network none -v "$HOST_REPO:/repo:ro" -v "$HOST_REPO/$AD:/w" "$PYTHON_IMAGE" python /w/merge.py && ok "claims_policy e cliente inseridos na configuração LDAP de produção (cópia temporária)" || bad "merge do snippet"
+cp authelia/configuration.ldap.yml "$AD/configuration.yml"
+[ "$(grep -c "client_id: 'gateway-admin-bff'" authelia/configuration.ldap.yml)" = 1 ] && [ "$(grep -c "client_id: 'gateway-admin-bff'" authelia/configuration.yml)" = 1 ] && ok "a configuração VERSIONADA de produção (LDAP e file) contém o cliente gateway-admin-bff uma única vez" || bad "cliente ausente/duplicado nas configurações versionadas"
+docker run --rm --network none -v "$HOST_REPO:/repo:ro" "$PYTHON_IMAGE" python -c "
+s=open('/repo/deploy/server/authelia-accessgateway-client.yml.example',encoding='utf-8').read().replace(chr(13),'')
+c=open('/repo/authelia/configuration.ldap.yml',encoding='utf-8').read().replace(chr(13),'')
+blk=s[s.index(\"      - client_id: 'gateway-admin-bff'\"):].rstrip(chr(10))
+assert blk in c, 'bloco do cliente difere do snippet preparado'
+" && ok "o cliente da configuração é idêntico ao snippet preparado (deploy/server/authelia-accessgateway-client.yml.example)" || bad "snippet e configuração divergem"
 authval() { docker run --rm --network none -v "$HOST_REPO/$AD/configuration.yml:/config/configuration.yml:ro" -v "$HOST_REPO/$AD/secrets:/secrets:ro" -v "$HOST_REPO/$AD/data:/data" -e X_AUTHELIA_CONFIG_FILTERS=template \
   -e AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/secrets/JWT_SECRET -e AUTHELIA_SESSION_SECRET_FILE=/secrets/SESSION_SECRET -e AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/secrets/STORAGE_ENCRYPTION_KEY \
   -e AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE=/secrets/LDAP_PASSWORD "$AUTHELIA_IMAGE" authelia validate-config --config /config/configuration.yml; }
 authval > "$OUT/authelia.out" 2>&1 && ok "authelia validate-config aprova a configuração com o cliente do BFF" || bad "validate-config: $(tail -n 4 "$OUT/authelia.out")"
 sed -i "s#'https://gateway.home.doublesilva.com/bff/callback'#'http://gateway.home.doublesilva.com/bff/callback'#" "$AD/configuration.yml"
 authval > "$OUT/authelia-bad.out" 2>&1 && ok "(mutação) redirect_uri http aceita pelo Authelia: nada a fazer" || ok "mutação: redirect_uri http para cliente confidencial é rejeitada pela validação do Authelia"
-grep -c "gateway-admin-bff" authelia/configuration.yml authelia/configuration.ldap.yml | grep -qv ':0' && bad "a configuração versionada de produção foi alterada" || ok "authelia/*.yml versionados intactos (cliente só preparado)"
+same=1; for cl in homeautomation-panel homeautomation-outhome jarvis-home saldo360; do git show HEAD:authelia/configuration.ldap.yml > "$OUT/head-ldap.yml"; [ "$(sed -n "/client_id: '$cl'/,/^      - client_id:/p" "$OUT/head-ldap.yml" | grep -vE '^[[:space:]]*(#|$)' | grep -v "^      - client_id:" | sha256sum)" = "$(sed -n "/client_id: '$cl'/,/^      - client_id:/p" authelia/configuration.ldap.yml | grep -vE '^[[:space:]]*(#|$)' | grep -v "^      - client_id:" | sha256sum)" ] || same=0; done
+[ "$same" = 1 ] && ok "os 4 clientes existentes (Saldo360, HomeAutomation x2, Jarvis) têm blocos idênticos aos do último commit" || bad "um cliente existente mudou"
 
 echo "== 7. Caddy: candidato validado contra a configuração real, sem recarregar"
 bash deploy/server/check-caddy-candidate.sh caddy > "$OUT/caddy.log" 2>&1 && ok "candidato válido; rotas existentes inalteradas; só o host novo acrescentado" || bad "caddy: $(tail -n 2 "$OUT/caddy.log")"
@@ -134,7 +131,7 @@ sed 's#path /api/invitations/accept /api/invitations/set-password#path /api/*#' 
 bash deploy/server/check-caddy-candidate.sh caddy "$OUT/bad1.caddy" > "$OUT/caddy-bad1.log" 2>&1 && bad "candidato expondo /api/* foi aceito" || ok "(mutação) candidato que expõe /api/* é recusado"
 sed 's#^gateway.home.doublesilva.com#panel.home.doublesilva.com#' deploy/server/caddy-accessgateway-app.caddy > "$OUT/bad2.caddy"
 bash deploy/server/check-caddy-candidate.sh caddy "$OUT/bad2.caddy" > "$OUT/caddy-bad2.log" 2>&1 && bad "candidato com host existente foi aceito" || ok "(mutação) candidato com host já existente (conflito) é recusado"
-git status --porcelain caddy authelia | grep -q . && bad "caddy/ ou authelia/ alterados" || ok "caddy/ e authelia/ versionados intactos"
+git status --porcelain caddy | grep -q . && bad "caddy/ alterado" || ok "caddy/ versionado intacto (o site fica só como candidato)"
 
 echo "== 8. isolamento"
 [ "$SALDO_BEFORE" = "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' saldo360-postgres-1 2> /dev/null || echo ausente)" ] && ok "PostgreSQL do Saldo360 intacto" || bad "Saldo360 alterado"

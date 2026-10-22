@@ -34,9 +34,25 @@ def normalize(path, allowed):
     return lines
 
 
+def drop_accessgateway(green):
+    """T09.10.6: remove os acréscimos exclusivos da Green para o BFF do AccessGateway (claims_policy 'accessgateway' e o cliente
+    'gateway-admin-bff', sempre no fim do arquivo). A Blue (alvo de rollback) não os tem; nada mais pode diferir."""
+    out, i = [], 0
+    while i < len(green):
+        if green[i] == "      accessgateway:":
+            i += 3  # nome da política + access_token + '- groups'
+            continue
+        if green[i] == "      - client_id: 'gateway-admin-bff'":
+            break  # o cliente é o último bloco do arquivo
+        out.append(green[i])
+        i += 1
+    return out
+
+
 def main():
     blue = normalize(sys.argv[1], ALLOWED)       # Blue com os caminhos já trocados pelos da Green
     green = [l for l in normalize(sys.argv[2], {}) if l not in GREEN_ONLY]
+    green = drop_accessgateway(green)
     delta = list(difflib.unified_diff(blue, green, "blue", "green", lineterm="", n=1))
     if delta:
         print("DIFERENTE:")

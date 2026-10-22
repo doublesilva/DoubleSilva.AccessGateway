@@ -76,6 +76,10 @@ identity_providers:
       homeautomation:
         access_token:
           - 'groups'
+      # AccessGateway (T09.10.6): groups no access token do BFF administrativo.
+      accessgateway:
+        access_token:
+          - 'groups'
 
     clients:
       - client_id: 'homeautomation-panel'
@@ -210,3 +214,34 @@ identity_providers:
         token_endpoint_auth_method: 'client_secret_post'
         pushed_authorization_request_endpoint_auth_method: 'client_secret_post'
         userinfo_signed_response_alg: 'none'
+
+      # AccessGateway (T09.10.6): cliente confidencial do BFF do portal administrativo (digest em /secrets/oidc/clients).
+      - client_id: 'gateway-admin-bff'
+        client_name: 'AccessGateway Admin Portal (BFF)'
+        client_secret: '{{ secret "/secrets/oidc/clients/gateway-admin-bff.digest" }}'
+        public: false
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'https://gateway.home.doublesilva.com/bff/callback'
+        scopes:
+          - 'openid'
+          - 'profile'
+          - 'email'
+          - 'groups'
+        grant_types:
+          - 'authorization_code'
+        response_types:
+          - 'code'
+        response_modes:
+          - 'query'
+        token_endpoint_auth_method: 'client_secret_post'
+        pushed_authorization_request_endpoint_auth_method: 'client_secret_post'
+        claims_policy: 'accessgateway'
+        audience:
+          - 'accessgateway-admin-api'
+        requested_audience_mode: 'implicit'
+        access_token_signed_response_alg: 'RS256'
+        id_token_signed_response_alg: 'RS256'
