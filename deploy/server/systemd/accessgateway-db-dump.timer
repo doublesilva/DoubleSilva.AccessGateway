@@ -1,0 +1,10 @@
+[Unit]
+Description=Backup diario do PostgreSQL do AccessGateway, antes da janela do restic (T09.10.5, PREPARADO)
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

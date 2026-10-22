@@ -332,7 +332,7 @@ jobs:
         shell: bash
         run: |
           ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            "sudo -n /usr/local/sbin/deploy-accessgateway --plan '$DEPLOY_SHA' '$TARGET' && sudo -n /usr/local/sbin/deploy-accessgateway --preflight '$DEPLOY_SHA'"
+            "sudo -n /usr/local/sbin/deploy-accessgateway --plan '$DEPLOY_SHA' '$TARGET' && sudo -n /usr/local/sbin/deploy-accessgateway --preflight '$DEPLOY_SHA' '$TARGET'"
 
       # backup -> migrations -> identity-roles.sql -> imagens -> serviços -> saúde. Falha de saúde para os serviços do alvo e falha o job.
       - name: Apply

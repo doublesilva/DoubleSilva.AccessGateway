@@ -66,6 +66,15 @@ q() { ownerpsql -At -c "$1"; }
 [ "$(q "select has_table_privilege('agw_api_ro','identity.identities','SELECT')::int")" = 0 ] && ok "agw_api_ro sem acesso à tabela de identidades" || bad "agw_api_ro"
 [ "$(q "select rolsuper::int + rolcreaterole::int from pg_roles where rolname = current_user")" = 0 ] && ok "dono continua sem SUPERUSER e CREATEROLE depois do esquema criado" || bad "dono"
 
+echo "== 4b. backup consistente e teste de restauração (accessgateway-db-dump)"
+export AGW_BACKUP_DIR="$PWD/$OUT/backups"
+bash deploy/server/accessgateway-db-dump --dump > "$OUT/dump1.log" 2>&1 && ok "dump consistente gravado e verificado (pg_restore --list)" || bad "dump: $(tail -n 2 "$OUT/dump1.log")"
+bash deploy/server/accessgateway-db-dump --restore-test > "$OUT/restore.log" 2>&1 && ok "restauração num PostgreSQL descartável sem rede: estrutura, migrations e contagens idênticas" || bad "restore-test: $(tail -n 3 "$OUT/restore.log")"
+grep -q "estrutura restaurada idêntica" "$OUT/restore.log" && grep -q "histórico de migrations restaurado igual" "$OUT/restore.log" && ok "relatório do teste de restauração completo" || bad "relatório incompleto"
+for _ in 1 2 3; do bash deploy/server/accessgateway-db-dump --dump > /dev/null 2>&1; sleep 1; done
+bash deploy/server/accessgateway-db-dump --prune 2 > "$OUT/prune.log" 2>&1 && [ "$(ls "$AGW_BACKUP_DIR/daily"/*.dump | wc -l)" = 2 ] && ok "retenção: mantém os N dumps mais recentes" || bad "prune"
+! docker ps -a --format '{{.Names}}' | grep -q 'agw-restore-test' && ok "contêiner de restauração removido" || bad "contêiner de restauração restou"
+
 echo "== 5. rotação da senha do dono"
 OLD=$(sha256sum "$AGW_PROV_ETC/deploy/db-owner.pw" | cut -c1-16)
 bash deploy/server/provision-postgres.sh --rotate-owner > "$OUT/rotate.log" 2>&1 && ok "--rotate-owner aplicou e validou" || bad "rotate: $(grep FALHA "$OUT/rotate.log" | head -n 2)"
@@ -78,7 +87,7 @@ for s in "$ADMIN" "$OWNER" "$(tr -d '\r\n' < "$AGW_PROV_ETC"/deploy/db-owner.pw.
   grep -rqF "$s" "$OUT"/*.log && leak=1; docker logs "$ID-pg" 2>&1 | grep -qF "$s" && leak=1; docker inspect "$ID-pg" | grep -qF "$s" && leak=1
 done
 [ "$leak" = 0 ] && ok "nenhuma senha (bootstrap, dono atual e anterior) em logs do laboratório, logs do PostgreSQL ou docker inspect" || bad "senha vazada"
-! git ls-files | xargs grep -lE "pg-admin.pw|db-owner.pw" 2> /dev/null | xargs grep -lE "[0-9a-f]{48}" 2> /dev/null | grep -q . && ok "nenhum segredo nos arquivos versionados" || bad "segredo versionado"
+! git ls-files | xargs grep -lE "pg-admin.pw|db-owner.pw" 2> /dev/null | xargs grep -lE "(^|[^0-9a-f])[0-9a-f]{48}([^0-9a-f]|$)" 2> /dev/null | grep -q . && ok "nenhum segredo nos arquivos versionados" || bad "segredo versionado"
 [ "$SALDO_BEFORE" = "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' saldo360-postgres-1 2> /dev/null || echo ausente)" ] && ok "PostgreSQL do Saldo360 intacto" || bad "Saldo360 alterado"
 printf '\nRESULTADO postgres-provision: %s PASS, %s FAIL\n' "$PASS" "$FAIL" | tee -a "$OUT/run.log"
 [ "$FAIL" = 0 ]

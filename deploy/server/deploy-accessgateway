@@ -26,11 +26,12 @@ CONF=/etc/accessgateway/deploy/deploy.conf
 STAGE=/srv/accessgateway-deploy
 STATE_DIR=/var/lib/accessgateway-deploy
 RUN_DIR=/run
+APP_ETC=/etc/accessgateway/app
 HEALTH_TRIES=30
 HEALTH_SLEEP=2
 if [ "$(id -u)" != 0 ]; then
   CONF=${AGW_DEPLOY_CONF:-$CONF}; STAGE=${AGW_DEPLOY_STAGE:-$STAGE}; STATE_DIR=${AGW_DEPLOY_STATE:-$STATE_DIR}; RUN_DIR=${AGW_DEPLOY_RUN:-$RUN_DIR}
-  HEALTH_TRIES=${AGW_HEALTH_TRIES:-$HEALTH_TRIES}; HEALTH_SLEEP=${AGW_HEALTH_SLEEP:-$HEALTH_SLEEP}
+  APP_ETC=${AGW_APP_ETC:-$APP_ETC}; HEALTH_TRIES=${AGW_HEALTH_TRIES:-$HEALTH_TRIES}; HEALTH_SLEEP=${AGW_HEALTH_SLEEP:-$HEALTH_SLEEP}
 fi
 
 die() { printf 'deploy-accessgateway: %s\n' "$*" >&2; exit 1; }
@@ -116,7 +117,7 @@ trust_release() {
 compose() { docker compose -p accessgateway-app -f "$COMPOSE_FILE" "$@"; }
 
 preflight() {
-  local sha=$1 name svc
+  local sha=$1 target=${2:-api+bff} name svc
   [ "$(id -u)" = 0 ] || [ -n "${AGW_DEPLOY_CONF:-}" ] || die "execute como root (via sudo)"
   STEP="configuração"; load_conf
   trust_release "$sha"
@@ -127,6 +128,10 @@ preflight() {
     [ -z "$name" ] && continue
     case " ${ALLOWED_SERVICES[*]} " in *" $name "*) ;; *) die "serviço não permitido no compose do AccessGateway: $name (worker, Authelia, LLDAP e Caddy ficam fora)" ;; esac
   done <<< "$svc"
+  STEP="configuração da aplicação"
+  for f in api.env bff.env; do require_trusted_file "$APP_ETC/$f"; done
+  case "$target" in api | api+bff) for f in db-api-ro.pw db-api.pw db-invite.pw db-authz.pw idempotency-hmac.key cpf-hmac.key; do require_trusted_file "$APP_ETC/secrets/api/$f"; done ;; esac
+  case "$target" in bff | api+bff) require_trusted_file "$APP_ETC/secrets/bff/bff-client.secret" ;; esac
   STEP="banco"
   PG_MOUNTS=(); pgtool psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_OWNER" -d "$DB_NAME" -Atqc 'select 1' > /dev/null || die "banco inalcançável"
   echo "preflight OK (${sha:0:12})"
@@ -175,7 +180,7 @@ apply() {
   install -d -m 700 "$STATE_DIR"
   exec 9> "$STATE_DIR/deploy.lock"
   flock -n 9 || die "outro deploy está em execução"
-  preflight "$sha"
+  preflight "$sha" "$target"
   STEP="extração da release"
   work="$TRUSTED/release"
   mkdir -m 0700 "$work"
@@ -221,7 +226,7 @@ apply() {
 case "${1:-}" in
   --protocol-version) echo "$PROTOCOL" ;;
   --plan) need_sha "${2:-}"; need_target "${3:-}"; plan "$2" "${3:-api+bff}" ;;
-  --preflight) need_sha "${2:-}"; preflight "$2" ;;
+  --preflight) need_sha "${2:-}"; need_target "${3:-}"; preflight "$2" "${3:-api+bff}" ;;
   --apply) need_sha "${2:-}"; need_target "${3:-}"; apply "$2" "${3:-api+bff}" ;;
   --health) load_conf; health && echo "saudável" ;;
   --status) load_conf; echo "implantado: $(cat "$STATE_DIR/deployed-sha" 2> /dev/null || echo nenhum)"; compose ps ;;

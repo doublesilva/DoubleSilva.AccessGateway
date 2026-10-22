@@ -2,8 +2,8 @@
 # Executado DENTRO do contêiner descartável, como usuário não root (uid 1000): exercita deploy/server/deploy-accessgateway com stubs de docker/psql/pg_dump/curl.
 # Dados fictícios. Nada real é tocado.
 set -u
-W=/tmp/w; rm -rf "$W"; mkdir -p "$W"/{stage,run,state,backup,conf,rel/scripts/sql,bin}
-export AGW_DEPLOY_CONF="$W/conf/deploy.conf" AGW_DEPLOY_STAGE="$W/stage" AGW_DEPLOY_STATE="$W/state" AGW_DEPLOY_RUN="$W/run" AGW_HEALTH_TRIES=2 AGW_HEALTH_SLEEP=0
+W=/tmp/w; rm -rf "$W"; mkdir -p "$W"/{stage,run,state,backup,conf,rel/scripts/sql,bin,app/secrets/api,app/secrets/bff}
+export AGW_APP_ETC="$W/app" AGW_DEPLOY_CONF="$W/conf/deploy.conf" AGW_DEPLOY_STAGE="$W/stage" AGW_DEPLOY_STATE="$W/state" AGW_DEPLOY_RUN="$W/run" AGW_HEALTH_TRIES=2 AGW_HEALTH_SLEEP=0
 C=/repo/deploy/server/deploy-accessgateway
 SHA=$(printf 'ab%.0s' $(seq 1 20)); SHA2=$(printf 'cd%.0s' $(seq 1 20))
 SECRET='Lab:Pw\Fict1cia-9x'
@@ -55,6 +55,10 @@ export CALLS="$LOG" W_DIR="$W" STUB_SERVICES="accessgateway-api accessgateway-bf
 
 run_ok() { : > "$LOG"; rm -f "$W/pgpass.seen"; "$@"; }
 
+for f in db-api-ro.pw db-api.pw db-invite.pw db-authz.pw idempotency-hmac.key cpf-hmac.key; do printf x > "$W/app/secrets/api/$f"; chmod 640 "$W/app/secrets/api/$f"; done
+printf x > "$W/app/secrets/bff/bff-client.secret"; chmod 640 "$W/app/secrets/bff/bff-client.secret"; printf "A=1
+" > "$W/app/api.env"; printf "A=1
+" > "$W/app/bff.env"; chmod 644 "$W/app/api.env" "$W/app/bff.env"
 echo "== modos sem efeito"
 [ "$($C --protocol-version)" = 1 ] && ok "--protocol-version = 1" || bad "protocolo"
 $C --plan "$SHA" api+bff | grep -q "worker" && ok "--plan descreve a sequência e declara que o worker não é construído" || bad "--plan"
@@ -92,6 +96,10 @@ expect_fail "manifesto acima do limite recusado" "excede o limite" $C --prefligh
 
 echo "== configuração"
 mk_stage "$SHA"
+mv "$W/app/api.env" "$W/app/api.env.x"; expect_fail "api.env ausente recusado no preflight" "ausente" $C --preflight "$SHA"; mv "$W/app/api.env.x" "$W/app/api.env"
+mv "$W/app/secrets/bff/bff-client.secret" "$W/app/secrets/bff/x"; expect_fail "segredo do BFF ausente recusado (alvo api+bff)" "ausente" $C --preflight "$SHA" api+bff
+run_ok $C --preflight "$SHA" api > /dev/null 2>&1 && ok "alvo api não exige o segredo do BFF" || bad "alvo api exigiu segredo do BFF"; mv "$W/app/secrets/bff/x" "$W/app/secrets/bff/bff-client.secret"
+mv "$W/app/secrets/api/db-authz.pw" "$W/app/secrets/api/x"; expect_fail "senha do papel agw_authz ausente recusada" "ausente" $C --preflight "$SHA" api; mv "$W/app/secrets/api/x" "$W/app/secrets/api/db-authz.pw"
 chmod 666 "$W/conf/deploy.conf"; expect_fail "deploy.conf gravável por outros recusado" "gravável" $C --preflight "$SHA"; chmod 640 "$W/conf/deploy.conf"
 chmod 644 "$W/conf/deploy.conf"; expect_fail "deploy.conf legível por outros recusado (exige 0600/0640)" "permissões abertas" $C --preflight "$SHA"; chmod 600 "$W/conf/deploy.conf"; run_ok $C --preflight "$SHA" > /dev/null 2>&1 && ok "deploy.conf 0600 aceito" || bad "deploy.conf 0600"
 chmod 640 "$W/conf/db.pw"; expect_fail "senha do banco legível pelo grupo recusada (exige 0600/0400)" "permissões abertas" $C --preflight "$SHA"; chmod 600 "$W/conf/db.pw"

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# T09.10.5 — Backup lógico consistente do PostgreSQL do AccessGateway + teste de restauração. PREPARADO, NÃO INSTALADO.
+# Instalação futura (com autorização): /usr/local/sbin/accessgateway-db-dump (root 0755) + timer diário (deploy/server/systemd/). O diretório de dumps
+# (/var/backups/accessgateway-db, root 0700) precisa constar em BACKUP_PATHS do backup-home-server (restic) — pendência BLOQUEADORA registrada na documentação.
+#
+#   accessgateway-db-dump --dump                  pg_dump -Fc consistente (snapshot) -> diário/accessgateway-<UTC>.dump (0600), verificado com pg_restore --list
+#   accessgateway-db-dump --prune [N]             mantém os N dumps diários mais recentes (padrão 14); nunca toca nos dumps pré-migration do contrato
+#   accessgateway-db-dump --restore-test [dump]   restaura o dump (padrão: o mais recente) num PostgreSQL DESCARTÁVEL sem rede e compara estrutura e contagens
+# Usa o socket local do contêiner (root do host) — nenhuma senha, em lugar nenhum. Saída sem dados pessoais (só contagens e nomes de tabelas).
+set -Eeuo pipefail
+umask 077
+[ "$(id -u)" != 0 ] || export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+MODE=${1:-}
+case "$MODE" in --dump | --prune | --restore-test) ;; *) echo "uso: accessgateway-db-dump --dump | --prune [N] | --restore-test [dump]" >&2; exit 2 ;; esac
+CONTAINER=accessgateway-postgres; BACKUP_DIR=/var/backups/accessgateway-db; DB=accessgateway
+PG_IMAGE='postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24'
+if [ "$(id -u)" != 0 ]; then CONTAINER=${AGW_DB_CONTAINER:-$CONTAINER}; BACKUP_DIR=${AGW_BACKUP_DIR:-$BACKUP_DIR}; PG_IMAGE=${AGW_PG_IMAGE:-$PG_IMAGE}; fi
+DAILY="$BACKUP_DIR/daily"
+ok() { printf '[ OK ] %s\n' "$1"; }
+die() { printf '[FALHA] %s\n' "$1" >&2; exit 1; }
+mkdir -p "$DAILY"; chmod 0700 "$BACKUP_DIR" "$DAILY" 2> /dev/null || [ "$(id -u)" != 0 ]
+hp() { (cd "$1" && { pwd -W 2> /dev/null || pwd; }); }
+
+case "$MODE" in
+  --dump)
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$CONTAINER" 2> /dev/null)" = healthy ] || die "PostgreSQL $CONTAINER não está saudável"
+    f="$DAILY/accessgateway-$(date -u +%Y%m%dT%H%M%SZ).dump"
+    # o dump é gravado FORA do contêiner pela saída padrão (sem montar o diretório de backup no PostgreSQL)
+    docker exec "$CONTAINER" pg_dump -U agw_admin -d "$DB" -Fc > "$f.part" || { rm -f "$f.part"; die "pg_dump falhou"; }
+    docker exec -i "$CONTAINER" pg_restore --list < "$f.part" > /dev/null || { rm -f "$f.part"; die "dump ilegível (pg_restore --list)"; }
+    chmod 0600 "$f.part" 2> /dev/null || [ "$(id -u)" != 0 ]; mv "$f.part" "$f"
+    ok "dump consistente gravado: ${f#"$BACKUP_DIR"/} ($(wc -c < "$f") bytes) e verificado"
+    ;;
+  --prune)
+    keep=${2:-14}; [[ "$keep" =~ ^[0-9]+$ ]] && [ "$keep" -ge 1 ] || die "N inválido"
+    n=0; while IFS= read -r old; do [ -n "$old" ] || continue; n=$((n + 1)); rm -f -- "$old"; done < <(ls -1t "$DAILY"/accessgateway-*.dump 2> /dev/null | tail -n +$((keep + 1)))
+    ok "retenção: mantidos os $keep mais recentes; removidos $n"
+    ;;
+  --restore-test)
+    dump=${2:-$(ls -1t "$DAILY"/accessgateway-*.dump 2> /dev/null | head -n 1)}
+    [ -f "$dump" ] || die "nenhum dump para restaurar"
+    T="agw-restore-test-$$"
+    trap 'docker rm -f "$T" > /dev/null 2>&1 || true' EXIT
+    # PostgreSQL descartável: SEM rede, dados em tmpfs, confiança local somente dentro do contêiner efêmero
+    docker run -d --name "$T" --network none --tmpfs /var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust -v "$(hp "$(dirname "$dump")")/$(basename "$dump"):/restore/d.dump:ro" "$PG_IMAGE" > /dev/null
+    for _ in $(seq 1 40); do docker exec "$T" pg_isready -U postgres -q 2> /dev/null && break; sleep 1; done
+    docker exec "$T" pg_isready -U postgres -q || die "PostgreSQL descartável não iniciou"
+    docker exec "$T" createdb -U postgres restored
+    docker exec "$T" pg_restore -U postgres -d restored --no-owner --no-acl /restore/d.dump 2> /tmp/agw-restore.err || { tail -n 3 /tmp/agw-restore.err; die "restauração falhou"; }
+    q="select md5(string_agg(table_schema||'.'||table_name, ',' order by table_schema, table_name)) || ' ' || count(*) from information_schema.tables where table_schema not in ('pg_catalog','information_schema')"
+    a=$(docker exec "$CONTAINER" psql -U agw_admin -d "$DB" -X -At -c "$q"); b=$(docker exec "$T" psql -U postgres -d restored -X -At -c "$q")
+    [ "$a" = "$b" ] && ok "estrutura restaurada idêntica à do banco vivo (${b##* } tabelas/visões)" || die "estrutura divergente (origem=$a restaurado=$b)"
+    qm="select count(*) from identity.__ef_migrations_history"
+    [ "$(docker exec "$CONTAINER" psql -U agw_admin -d "$DB" -X -At -c "$qm")" = "$(docker exec "$T" psql -U postgres -d restored -X -At -c "$qm")" ] && ok "histórico de migrations restaurado igual" || die "histórico de migrations divergente"
+    ra=$(docker exec "$CONTAINER" psql -U agw_admin -d "$DB" -X -At -c "select coalesce(sum((xpath('/row/c/text()', query_to_xml('select count(*) as c from '||format('%I.%I', table_schema, table_name), false, true, '')))[1]::text::int),0) from information_schema.tables where table_schema='identity' and table_type='BASE TABLE'")
+    rb=$(docker exec "$T" psql -U postgres -d restored -X -At -c "select coalesce(sum((xpath('/row/c/text()', query_to_xml('select count(*) as c from '||format('%I.%I', table_schema, table_name), false, true, '')))[1]::text::int),0) from information_schema.tables where table_schema='identity' and table_type='BASE TABLE'")
+    [ "$ra" = "$rb" ] && ok "total de linhas das tabelas do esquema identity igual (origem=$ra restaurado=$rb)" || die "contagem de linhas diverge ($ra x $rb) — dados criados depois do dump são esperados; repita logo após --dump"
+    ok "teste de restauração concluído; contêiner descartável removido"
+    ;;
+esac
