@@ -37,6 +37,8 @@ if [ "$MODE" = --baseline ]; then
   say "hosts sem 200: $(grep '^host' "$BASELINE" | grep -v ' 200$' | awk '{print $2"="$3}' | tr '\n' ' ')"
   finish baseline
 fi
+# Barreira: daqui em diante só existem verificações de --verify; --baseline nunca chega aqui (finish encerra o processo).
+[ "$MODE" = --verify ] || { echo "ERRO INTERNO: o modo $MODE chegou às verificações; nada foi executado" >&2; exit 70; }
 
 want() { printf '%s\n' "${SECTIONS[@]}" | grep -qx "$1"; }
 

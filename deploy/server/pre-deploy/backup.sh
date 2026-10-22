@@ -57,9 +57,11 @@ if [ "$MODE" = --verify ]; then
   # Somente leitura: NÃO faz dump nem snapshot. Confere o dump mais recente em disco e as chaves contra o snapshot informado (ou o mais recente da tag).
   f=$(ls -1t "$NEWPATH"/daily/accessgateway-*.dump 2> /dev/null | head -n 1); [ -n "$f" ] || { bad "nenhum dump em $NEWPATH/daily"; finish backup; }
   snap=${2:-$(R snapshots --tag "$BACKUP_TAG" --compact | grep -E '^[0-9a-f]{8} ' | tail -n 1 | cut -d' ' -f1)}
-  verify_snapshot; finish backup-verify
+  verify_snapshot; finish backup-verify; exit "$?"
 fi
-[ "$MODE" = --apply ] || { say "CHECK concluído: nada foi alterado."; finish backup; }
+[ "$MODE" = --apply ] || { say "CHECK concluído: nada foi alterado."; finish backup; exit "$?"; }
+# Barreira: daqui em diante só existem operações de --apply (instalação, dump, snapshot). Qualquer outro modo que chegue aqui é erro interno e ENCERRA sem tocar em nada.
+[ "$MODE" = --apply ] || { echo "ERRO INTERNO: o modo $MODE chegou às operações de --apply; nada foi executado" >&2; exit 70; }
 [ "$FAIL" = 0 ] || { echo "RECUSADO: corrija as falhas acima antes do --apply"; exit 1; }
 
 echo "== instalação do dump diário"

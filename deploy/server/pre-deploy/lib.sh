@@ -10,8 +10,10 @@ bad() { printf '[FALHA] %s\n' "$1"; FAIL=$((FAIL + 1)); }
 say() { printf '       %s\n' "$1"; }
 need_root() { [ "$(id -u)" = 0 ] || [ "${AGW_TEST_NONROOT:-}" = 1 ] || { echo "execute com sudo" >&2; exit 1; }; }   # AGW_TEST_NONROOT: só laboratórios
 sha() { sha256sum "$1" | cut -d' ' -f1; }
+# finish é TERMINAL: encerra o processo com o código do resultado (0 = sem falhas, 1 = com falhas). Todos os roteiros o usam para encerrar um modo
+# ("--check", "--verify", "--baseline" etc.); se ele apenas retornasse em caso de sucesso, a execução CONTINUARIA para as operações do modo seguinte (bug da T09.10.7).
 finish() { # <rotulo>
-  if [ "$FAIL" = 0 ]; then echo "RESULTADO ($1): OK"; else echo "RESULTADO ($1): $FAIL FALHA(S)"; exit 1; fi
+  if [ "$FAIL" = 0 ]; then echo "RESULTADO ($1): OK"; exit 0; else echo "RESULTADO ($1): $FAIL FALHA(S)"; exit 1; fi
 }
 # imagens fixadas por digest (as mesmas do restante do repositório; já presentes no servidor)
 PYTHON_IMAGE='python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1'

@@ -116,5 +116,7 @@ oldlogic() { sed -n "/client_id: '$2'/,/^      - client_id:/p" "$1" | sed '$d' |
 bad_state=0; for st in $(grep -o 'state=[A-Za-z0-9]*' deploy/server/pre-deploy/authelia-client.sh | cut -d= -f2) "$OIDC_STATE"; do [ "${#st}" -ge 8 ] || bad_state=1; done
 [ "$bad_state" = 0 ] && echo "[PASS] todos os 'state' das sondas OIDC têm >= 8 caracteres (Authelia 4.39 recusa menos com error=invalid_state)" || { echo "[FAIL] state curto"; res=1; }
 git diff --quiet HEAD -- authelia 2> /dev/null || true
+echo "== modos dos roteiros: finish é terminal; --check/--verify/--baseline nunca executam operações de outro modo (contêiner root descartável, stubs)"
+docker run --rm -v "$HOST_REPO:/repo:ro" --entrypoint bash mcr.microsoft.com/dotnet/sdk:10.0 /repo/tests/pre-deploy/modes-inner.sh > "$OUT/modes.log" 2>&1 && echo "[PASS] modos dos roteiros: $(grep -c '^\[PASS\]' "$OUT/modes.log") verificações aprovadas ($(tail -n 1 "$OUT/modes.log"))" || { echo "[FAIL] modos dos roteiros"; grep -E '^\[FAIL\]' "$OUT/modes.log"; tail -n 5 "$OUT/modes.log"; res=1; }
 echo "RESULTADO correções: $([ "${res:-0}" = 0 ] && echo OK || echo FALHAS)"
 exit "${res:-0}"
