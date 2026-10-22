@@ -257,6 +257,25 @@ describe('paginação e estados', () => {
     }
   });
 
+  it('com Retry-After, o botão de nova tentativa NUNCA aparece habilitado: nenhum estado intermediário renderizado sem a contagem', async () => {
+    // Regressão (T09.10.7): a contagem só era iniciada num efeito, depois do primeiro render do erro; em máquinas lentas havia uma janela em que "Tentar novamente"
+    // aparecia habilitado apesar do Retry-After. O observador registra CADA estado do DOM em que a mensagem de limite está visível.
+    const api = mockAdmin();
+    api.listAudit.mockResolvedValue({ ok: false, error: { kind: 'rate-limited', retryAfterSeconds: 12 } });
+    const seen: string[] = [];
+    const mo = new MutationObserver(() => {
+      if (!(document.body.textContent ?? '').includes('Muitas requisições.')) return;
+      for (const b of screen.queryAllByRole('button', { name: /Tent(e|ar) novamente/ })) seen.push(`${b.textContent}|${(b as HTMLButtonElement).disabled}`);
+    });
+    mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+    renderAdmin('/admin/auditoria', api);
+    expect(await screen.findByText('Muitas requisições.')).toBeInTheDocument();
+    mo.disconnect();
+    expect(seen.length).toBeGreaterThan(0);
+    for (const state of seen) expect(state).toBe('Tente novamente em 12s|true');
+    expect(api.listAudit).toHaveBeenCalledTimes(1);
+  });
+
   it('limite de requisições respeita o Retry-After e nada se repete sozinho; sessão expirada volta ao login', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const api = mockAdmin();
