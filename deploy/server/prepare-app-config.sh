@@ -134,7 +134,10 @@ ok "preparados (NÃO aplicados): $APP/caddy/accessgateway-app.caddy e $APP/authe
 
 # --- permissões e isolamento ---
 if [ "$NTFS" = 1 ]; then say "NTFS (laboratório no Windows): verificação de modos/donos pulada; roda no servidor"; else
-  for f in "$SEC"/api/*.pw "$SEC"/api/*.key "$SEC"/api/cpf-encryption/*.key "$SEC/bff/bff-client.secret"; do m=$(stat -c '%a %G' "$f"); [ "$m" = "640 $(getent group "$APP_GID" | cut -d: -f1 || echo "$APP_GID")" ] || [ "$m" = "640 $APP_GID" ] || bad "modo/grupo inesperado em $f ($m)"; done
+  for f in "$SEC"/api/*.pw "$SEC"/api/*.key "$SEC"/api/cpf-encryption/*.key "$SEC/bff/bff-client.secret"; do   # %g = gid numérico (o grupo 1654 não tem nome no host)
+    m=$(stat -c '%a %g' "$f"); [ "$m" = "640 $APP_GID" ] || bad "modo/grupo inesperado em $f ($m)"
+  done
+  [ "$fail" != 0 ] || ok "segredos dos contêineres: root, grupo $APP_GID, modo 0640"
   m=$(stat -c %a "$APP/authelia/gateway-admin-bff.digest"); [ "$m" = 600 ] && ok "digest do Authelia 0600 root" || bad "digest com modo $m"
   [ "$(stat -c %a "$SEC")" = 700 ] && ok "$SEC 0700 root" || bad "modo de $SEC"
   [ -z "$(find "$ETC/app" -type f \( -name '*.pw' -o -name '*.key' -o -name '*.secret' -o -name '*.digest' \) -perm /007)" ] && ok "nenhum segredo legível por 'outros'" || bad "segredo legível por outros"
