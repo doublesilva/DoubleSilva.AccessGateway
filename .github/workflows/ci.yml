@@ -145,6 +145,7 @@ jobs:
           name: lab-${{ matrix.lab }}-logs
           path: .tmp/
           retention-days: 7
+          include-hidden-files: true   # os logs dos laboratórios ficam em .tmp/ (oculto): sem isto o artefato saía vazio
           if-no-files-found: ignore
 
   ci-success:

@@ -43,10 +43,10 @@ docker run --rm -v "$HOST_REPO:/repo:ro" -v "$ID-work:/w" "$SDK" sh -c '
   cd /w && dotnet tool restore > /dev/null &&
   for t in AccessGateway.Identity.Worker.Tests AccessGateway.Identity.WorkerComposition.Tests; do dotnet build tests/$t -c Release --nologo -v q -warnaserror || exit 1; done &&
   dotnet ef migrations script --idempotent --project src/AccessGateway.Identity.Persistence --no-build --configuration Release -o /w/identity.sql &&
-  for t in AccessGateway.Identity.Worker.Tests AccessGateway.Identity.WorkerComposition.Tests; do dotnet vstest tests/$t/bin/Release/net10.0/$t.dll --logger:"console;verbosity=minimal" | tail -3; done' > "$OUT/build.log" 2>&1 \
+  for t in AccessGateway.Identity.Worker.Tests AccessGateway.Identity.WorkerComposition.Tests; do dotnet vstest tests/$t/bin/Release/net10.0/$t.dll --logger:"console;verbosity=minimal" | grep -vE "^\s*$|^(Test run for|A total of|VSTest version|Starting test execution|Please wait)"; done' > "$OUT/build.log" 2>&1 \
   && ok "build com -warnaserror do executável e dos testes; script de migrations gerado" || { bad "build"; tail -15 "$OUT/build.log"; exit 1; }
 grep -E "Passed!|Failed!" "$OUT/build.log" | tee -a "$OUT/run.log"
-grep -q "Failed!" "$OUT/build.log" && bad "testes unitários do executável com falha" || ok "testes unitários do executável e da composição sem falhas"
+grep -q "Failed!" "$OUT/build.log" && { bad "testes unitários do executável com falha"; grep -E "Failed |Error Message|Assert|Expected|Actual|\.cs:line|Failed!" "$OUT/build.log" | head -30; } || ok "testes unitários do executável e da composição sem falhas"
 
 echo "== 2. imagem do worker"
 CTX="$OUT/ctx"; rm -rf "$CTX"; mkdir -p "$CTX"

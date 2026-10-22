@@ -280,19 +280,41 @@ public class ServiceTests
         Assert.NotNull(health.Snapshot().LastSuccessfulCycleUtc);
     }
 
+    /// <summary>Espera uma CONDIÇÃO (com limite de tempo), em vez de dormir um tempo fixo: o resultado não depende da velocidade da máquina.</summary>
+    private static async Task Until(Func<bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("condição não atingida em 30 s: " + what);
+            await Task.Delay(10);
+        }
+    }
+
     [Fact]
     public async Task Falha_de_infraestrutura_degrada_a_saude_e_a_recuperacao_volta_ao_normal()
     {
         var o = new ProvisioningOptions { Enabled = true, PollIntervalSeconds = 1, HealthFile = TempHealth() };
         var n = 0;
-        var runtime = new FakeRuntime((_, _) => Task.FromResult(Interlocked.Increment(ref n) <= 1 ? new CycleResult(FailureKind.LldapTls, new ProcessingTally()) : new CycleResult(null, new ProcessingTally())));
+        // O 1º ciclo falha por TLS; o 2º (a recuperação) fica RETIDO até o teste liberar. Assim "Degraded" é observado de forma determinística, mesmo em máquina lenta
+        // (antes, um Delay(500) fixo deixava o 2º ciclo, que roda 1 s depois, vencer a verificação quando a thread do teste atrasava).
+        var recoveryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runtime = new FakeRuntime(async (_, _) =>
+        {
+            if (Interlocked.Increment(ref n) <= 1) return new CycleResult(FailureKind.LldapTls, new ProcessingTally());
+            await recoveryGate.Task;
+            return new CycleResult(null, new ProcessingTally());
+        });
         var service = Build(o, () => runtime, out var health, out _);
 
         await service.StartAsync(CancellationToken.None);
-        await Task.Delay(500);
+        await Until(() => health.Snapshot().TlsFailures == 1 && HealthFile.Read(o.HealthFile)?.State == "Degraded", "1º ciclo com falha de TLS publicado");
         Assert.Equal(("Degraded", 1L), (health.Snapshot().State, health.Snapshot().TlsFailures));
         Assert.False(HealthFile.Evaluate(HealthFile.Read(o.HealthFile), DateTimeOffset.UtcNow).Healthy);
-        await Task.Delay(1500);
+        Assert.Null(health.Snapshot().LastSuccessfulCycleUtc); // a recuperação ainda não aconteceu
+
+        recoveryGate.SetResult();
+        await Until(() => health.Snapshot().LastSuccessfulCycleUtc is not null, "ciclo de recuperação concluído");
         await service.StopAsync(CancellationToken.None);
 
         Assert.Equal(1L, health.Snapshot().TlsFailures); // contou uma vez
