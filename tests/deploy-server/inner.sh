@@ -3,7 +3,7 @@
 # Dados fictícios. Nada real é tocado.
 set -u
 W=/tmp/w; rm -rf "$W"; mkdir -p "$W"/{stage,run,state,backup,conf,rel/scripts/sql,bin,app/secrets/api,app/secrets/bff}
-export AGW_APP_ETC="$W/app" AGW_DEPLOY_CONF="$W/conf/deploy.conf" AGW_DEPLOY_STAGE="$W/stage" AGW_DEPLOY_STATE="$W/state" AGW_DEPLOY_RUN="$W/run" AGW_HEALTH_TRIES=2 AGW_HEALTH_SLEEP=0
+export AGW_APP_ETC="$W/app" AGW_DEPLOY_CONF="$W/conf/deploy.conf" AGW_DEPLOY_STAGE="$W/stage" AGW_DEPLOY_STATE="$W/state" AGW_DEPLOY_RUN="/noexec-run" AGW_HEALTH_TRIES=2 AGW_HEALTH_SLEEP=0
 C=/repo/deploy/server/deploy-accessgateway
 SHA=$(printf 'ab%.0s' $(seq 1 20)); SHA2=$(printf 'cd%.0s' $(seq 1 20))
 SECRET='Lab:Pw\Fict1cia-9x'
@@ -23,7 +23,7 @@ openssl genrsa -out "$W/other.key" 3072 2> /dev/null
 printf 'select 1;\n' > "$W/rel/scripts/sql/identity-roles.sql"; tar -czf "$W/rel.tar.gz" -C "$W/rel" .
 cat > "$W/efbundle.src" << 'EOS'
 #!/usr/bin/env bash
-echo "efbundle exec=$0 args=$* pgpassfile_set=${PGPASSFILE:+yes}" >> "$CALLS"
+echo "efbundle exec=$0 dirmode=$(stat -c %a "$(dirname "$0")") filemode=$(stat -c %a "$0") sha=$(sha256sum "$0" | cut -d" " -f1) HOME=${HOME:-} TMPDIR=${TMPDIR:-} EXTRACT=${DOTNET_BUNDLE_EXTRACT_BASE_DIR:-} args=$* pgpassfile_set=${PGPASSFILE:+yes}" >> "$CALLS"
 [ -z "${PGPASSFILE:-}" ] || cp "$PGPASSFILE" "$W_DIR/pgpass.seen"
 [ "${EFBUNDLE_FAIL:-0}" = 0 ] || exit 1
 EOS
@@ -72,7 +72,7 @@ expect_fail "sem argumentos recusado" "uso:" $C
 echo "== preflight"
 mk_stage "$SHA"
 run_ok $C --preflight "$SHA" > "$W/o.txt" 2>&1 && grep -q "preflight OK" "$W/o.txt" && ok "preflight com release assinada válida" || { bad "preflight válido"; cat "$W/o.txt"; }
-[ -z "$(ls "$W/run")" ] && ok "diretório root-only temporário removido ao sair" || bad "sobrou lixo em run/"
+[ -z "$(ls /noexec-run)" ] && [ -z "$(ls -d "$W"/state/exec.* 2> /dev/null)" ] && ok "áreas temporárias (confiança e execução) removidas ao sair" || bad "sobrou lixo em /run ou no diretório de execução"
 grep -q "psql" "$LOG" && ok "preflight consultou o banco (select 1)" || bad "sem consulta ao banco"
 ! grep -qE "pg_dump|efbundle|compose (build|up)" "$LOG" && ok "preflight sem efeito (sem backup, migration, build ou up)" || bad "preflight teve efeito"
 
@@ -118,7 +118,10 @@ run_ok $C --apply "$SHA" > "$W/o.txt" 2>&1; rc=$?
 seq_names=$(grep -oE "^(pg_dump|efbundle|psql .*identity-roles|docker compose.* build|docker compose.* up)" "$LOG" | sed -E 's/^psql.*/roles/;s/^docker compose.* build/build/;s/^docker compose.* up/up/' | tr '\n' ' ')
 [ "$seq_names" = "pg_dump efbundle roles build up " ] && ok "ordem: backup -> migrations -> identity-roles.sql -> build -> up" || bad "ordem incorreta: $seq_names"
 grep -q "pg_restore --list" "$LOG" && ok "backup validado com pg_restore --list antes das migrations" || bad "backup não validado"
-grep "^efbundle" "$LOG" | grep -q "exec=$W/run/" && ok "efbundle executado da CÓPIA root-only, não do staging" || bad "efbundle executado do staging"
+grep "^efbundle" "$LOG" | grep -q "exec=$W/state/exec\." && ! grep "^efbundle" "$LOG" | grep -qE "exec=($W/stage|/noexec-run)" && ok "efbundle executado de um diretório PRIVADO com execução (estado), nunca do staging nem do /run noexec" || bad "efbundle executado do lugar errado: $(grep '^efbundle' "$LOG" | cut -c1-120)"
+grep "^efbundle" "$LOG" | grep -q "dirmode=700 filemode=500" && ok "diretório de execução 0700 e binário 0500 (somente root)" || bad "modos do diretório/binário de execução"
+grep "^efbundle" "$LOG" | grep -q "sha=$(sha256sum "$W/stage/efbundle" | cut -d' ' -f1)" && ok "o binário executado tem o MESMO sha256 do efbundle assinado no manifesto" || bad "sha do binário executado diverge"
+grep "^efbundle" "$LOG" | grep -qE "HOME=$W/state/exec\.[^ ]+/home TMPDIR=$W/state/exec\.[^ ]+/tmp EXTRACT=$W/state/exec\.[^ ]+/extract" && ok "HOME, TMPDIR e a extração do bundle .NET apontam para o diretório de execução (nenhum uso de /run ou /tmp noexec)" || bad "ambiente do efbundle: $(grep '^efbundle' "$LOG" | cut -c1-260)"
 grep "^efbundle" "$LOG" | grep -q "pgpassfile_set=yes" && ok "migrations receberam a senha por PGPASSFILE" || bad "sem PGPASSFILE"
 grep "^efbundle" "$LOG" | grep -q "Port=15432" && ok "migrations usam a porta do deploy.conf" || bad "porta"
 grep "^efbundle" "$LOG" | grep -q "Password" && bad "Password na linha de comando do efbundle" || ok "sem 'Password' na linha de comando das migrations"
@@ -130,8 +133,31 @@ grep -qxF 'db.lab:15432:agw_lab:agw_owner:Lab\:Pw\\Fict1cia-9x' "$W/pgpass.seen"
 grep -E "compose.* (build|up)" "$LOG" | grep -vq "accessgateway-api accessgateway-bff" && bad "build/up fora dos serviços do alvo" || ok "build/up somente de accessgateway-api e accessgateway-bff"
 [ "$(cat "$W/state/deployed-sha")" = "$SHA" ] && ok "versão implantada registrada em STATE_DIR (fora do staging)" || bad "deployed-sha"
 ls "$W/backup"/*.dump > /dev/null 2>&1 && ok "backup gravado em BACKUP_DIR" || bad "sem backup"
-[ -z "$(ls "$W/run")" ] && ok "diretório temporário removido" || bad "lixo em run/"
+[ -z "$(ls /noexec-run)" ] && [ -z "$(ls -d "$W"/state/exec.* 2> /dev/null)" ] && ok "diretórios temporários removidos" || bad "lixo temporário"
 
+echo "== /run noexec: reprodução do defeito do primeiro Deploy e correção"
+echo '#!/bin/sh' > /noexec-run/probe.sh; chmod +x /noexec-run/probe.sh
+/noexec-run/probe.sh 2> /dev/null && bad "o /run de laboratório PERMITE exec (ambiente não equivalente ao servidor)" || ok "ambiente equivalente: /run de laboratório é noexec (execução recusada)"; rm -f /noexec-run/probe.sh
+if [ -s /old/deploy-accessgateway ]; then
+  mk_stage "$SHA"; : > "$LOG"; chmod 755 /old/deploy-accessgateway 2> /dev/null || true
+  out=$(bash /old/deploy-accessgateway --apply "$SHA" 2>&1); rc=$?
+  { [ "$rc" != 0 ] && grep -q 'etapa "migrations' <<< "$out" && ! grep -q "^compose.* up\|docker compose.* up" "$LOG"; } && ok "REPRODUZIDO: o contrato do primeiro Deploy (9da4a9f) falha em /run noexec na etapa migrations (rc=$rc) e não sobe nada" || bad "contrato antigo não reproduziu a falha (rc=$rc): $(tail -n 2 <<< "$out")"
+else bad "contrato 9da4a9f indisponível para a reprodução"; fi
+mk_stage "$SHA"; : > "$LOG"; run_ok $C --apply "$SHA" > "$W/o.txt" 2>&1; rc=$?
+{ [ "$rc" = 0 ] && grep -q "deploy OK" "$W/o.txt"; } && ok "CORRIGIDO: o mesmo --apply conclui com /run noexec (rc=0)" || { bad "apply com /run noexec (rc=$rc)"; tail -n 3 "$W/o.txt"; }
+echo "== filesystem de estado noexec: falha cedo, sem alterar nada"
+mk_stage "$SHA"; : > "$LOG"
+out=$(AGW_DEPLOY_STATE=/noexec-state $C --preflight "$SHA" 2>&1); rc=$?
+{ [ "$rc" != 0 ] && grep -q "sem permissão de execução (noexec)" <<< "$out"; } && ok "preflight reprova cedo quando o diretório de execução é noexec (mensagem clara, rc=$rc)" || bad "preflight com estado noexec (rc=$rc): $out"
+out=$(AGW_DEPLOY_STATE=/noexec-state $C --apply "$SHA" 2>&1); rc=$?
+{ [ "$rc" != 0 ] && ! grep -qE "^(pg_dump|efbundle|psql)|compose.* (build|up)" "$LOG" && [ -z "$(ls -d /noexec-state/exec.* 2> /dev/null)" ]; } && ok "apply com estado noexec: nada foi feito (sem backup, migration, build ou up) e nenhuma sobra temporária" || bad "apply com estado noexec (rc=$rc)"
+echo "== artefato inválido nunca é executado"
+for what in efbundle release manifesto assinatura; do
+  mk_stage "$SHA"; : > "$LOG"
+  case $what in efbundle) printf x >> "$W/stage/efbundle" ;; release) printf x >> "$W/stage/accessgateway-release.tar.gz" ;; manifesto) sed -i 's/^protocol=1/protocol=2/' "$W/stage/accessgateway-release-manifest.txt" ;; assinatura) mk_stage "$SHA" "$W/other.key" ;; esac
+  $C --apply "$SHA" > "$W/o.txt" 2>&1; rc=$?
+  { [ "$rc" != 0 ] && ! grep -q "^efbundle" "$LOG" && ! grep -qE "^(pg_dump|psql)|compose.* (build|up)" "$LOG" && [ -z "$(ls /noexec-run)" ]; } && ok "$what inválido: apply recusado (rc=$rc), efbundle NÃO executado, sem dump/migration/build/up e sem sobras" || bad "$what inválido (rc=$rc)"
+done
 echo "== alvos"
 mk_stage "$SHA"; run_ok $C --apply "$SHA" bff > "$W/o.txt" 2>&1
 ! grep -qE "pg_dump|efbundle|identity-roles" "$LOG" && grep -q "up -d --no-deps accessgateway-bff$" "$LOG" && ok "alvo bff: sem backup/migrations/roles; sobe só o BFF" || bad "alvo bff"

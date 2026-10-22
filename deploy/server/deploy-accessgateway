@@ -42,8 +42,11 @@ need_target() { case "${1:-api+bff}" in api+bff | api | bff) ;; *) die "alvo inv
 
 STEP=inicio
 TRUSTED=""
-cleanup() { [ -z "$TRUSTED" ] || rm -rf -- "$TRUSTED"; }
+EXECD=""
+cleanup() { [ -z "$TRUSTED" ] || rm -rf -- "$TRUSTED"; [ -z "$EXECD" ] || rm -rf -- "$EXECD"; }
 trap cleanup EXIT
+trap 'exit 130' INT HUP
+trap 'exit 143' TERM
 trap 'rc=$?; printf "deploy-accessgateway: FALHA na etapa \"%s\" (código %s)\n" "$STEP" "$rc" >&2' ERR
 
 plan() {
@@ -93,6 +96,22 @@ load_conf() {
   [[ "$PG_CLIENT_IMAGE" =~ ^[A-Za-z0-9._/:@-]+$ ]] || die "PG_CLIENT_IMAGE inválida"
 }
 
+# O /run do servidor é noexec: a área de confiança (cópias verificadas) fica lá, mas NADA é executado dali. Binários validados (efbundle) são copiados para um diretório
+# privado (0700, root) no filesystem de estado (/var/lib/accessgateway-deploy), que PRECISA permitir execução; o contrato prova isso antes de qualquer alteração (preflight)
+# e o diretório é removido ao sair, em sucesso ou falha. A extração do bundle autocontido (.NET) e o TMPDIR também usam esse diretório.
+prepare_exec_dir() {
+  STEP="diretório de execução"
+  install -d -m 700 "$STATE_DIR"
+  EXECD=$(mktemp -d "$STATE_DIR/exec.XXXXXX")
+  chmod 0700 "$EXECD"; mkdir -m 0700 "$EXECD/tmp" "$EXECD/home" "$EXECD/extract"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$EXECD/.probe"; chmod 0700 "$EXECD/.probe"
+  if ! "$EXECD/.probe" 2> /dev/null; then
+    echo "deploy-accessgateway: o diretório de execução $STATE_DIR está num filesystem sem permissão de execução (noexec): o efbundle não poderia rodar. Nada foi alterado." >&2
+    return 1
+  fi
+  rm -f -- "$EXECD/.probe"
+}
+
 # Copia o staging (não confiável) para um diretório root-only e verifica SOMENTE as cópias.
 trust_release() {
   local sha=$1 f name size
@@ -123,6 +142,7 @@ preflight() {
   [ "$(id -u)" = 0 ] || [ -n "${AGW_DEPLOY_CONF:-}" ] || die "execute como root (via sudo)"
   STEP="configuração"; load_conf
   trust_release "$sha"
+  prepare_exec_dir || exit 1
   STEP="compose"
   compose config --quiet || die "compose inválido"
   svc=$(compose config --services)
@@ -182,6 +202,7 @@ apply() {
   install -d -m 700 "$STATE_DIR"
   exec 9> "$STATE_DIR/deploy.lock"
   flock -n 9 || die "outro deploy está em execução"
+  rm -rf -- "$STATE_DIR"/exec.* 2> /dev/null || true   # sobras de execuções interrompidas (seguro: o flock garante que nenhum outro deploy usa esses diretórios)
   preflight "$sha" "$target"
   STEP="extração da release"
   work="$TRUSTED/release"
@@ -198,8 +219,10 @@ apply() {
     pgtool pg_restore --list "/backup/$(basename "$dump")" > /dev/null || die "backup ilegível; nada foi alterado"
     # Ordem obrigatória: migrations (criam tabelas e visões) e DEPOIS identity-roles.sql (concede os privilégios).
     STEP="migrations (backup: $dump)"
-    chmod 0500 "$TRUSTED/efbundle"
-    with_pgpass "$TRUSTED/efbundle" --connection "Host=$DB_HOST;Port=$DB_PORT;Database=$DB_NAME;Username=$DB_OWNER"
+    # Executa a CÓPIA verificada, de um diretório privado com execução permitida; o hash é reconferido contra o manifesto ASSINADO imediatamente antes (/run é noexec).
+    install -m 0500 -- "$TRUSTED/efbundle" "$EXECD/efbundle"
+    [ "$(sha256sum -- "$EXECD/efbundle" | awk '{print $1}')" = "$(sed -n 's/^efbundle_sha256=//p' "$TRUSTED/accessgateway-release-manifest.txt")" ] || die "o efbundle copiado para execução não confere com o manifesto assinado; nada foi executado"
+    with_pgpass env HOME="$EXECD/home" TMPDIR="$EXECD/tmp" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$EXECD/extract" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1       "$EXECD/efbundle" --connection "Host=$DB_HOST;Port=$DB_PORT;Database=$DB_NAME;Username=$DB_OWNER"
     STEP="identity-roles.sql (migrations já aplicadas; backup: $dump)"
     PG_MOUNTS=(-v "$work/scripts/sql:/sql:ro")
     pgtool psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_OWNER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -q -f /sql/identity-roles.sql
@@ -237,6 +260,7 @@ diagnose() {
   openssl pkey -pubin -in "$SIGNING_PUBKEY" -noout -text 2> /dev/null | grep -qE 'Public-Key: \((3072|4096) bit\)' && d_ok "chave pública de assinatura: RSA >= 3072 bits" || d_bad "chave pública inválida ou fraca"
   [ -d "$STAGE" ] && { [ -w "$STAGE" ] || [ "$(id -u)" = 0 ]; } && d_ok "staging existe: $STAGE" || d_bad "staging ausente: $STAGE"
   [ "$(df -Pk "$STAGE" | awk 'NR==2{print int($4/1048576)}')" -ge 5 ] && d_ok "espaço livre >= 5 GB no staging" || d_bad "menos de 5 GB livres no staging"
+  if prepare_exec_dir 2> /dev/null; then d_ok "diretório de execução do efbundle ($STATE_DIR) permite execução (e /run pode continuar noexec)"; else d_bad "$STATE_DIR está em filesystem noexec: o efbundle não rodaria"; fi
   compose config --quiet && d_ok "compose válido" || d_bad "compose inválido"
   for f in $(compose config --services); do case " ${ALLOWED_SERVICES[*]} " in *" $f "*) ;; *) d_bad "serviço não permitido no compose: $f" ;; esac; done
   d_ok "serviços do compose restritos a API e BFF (worker ausente)"
