@@ -92,11 +92,17 @@ fi
 
 if want oidc; then
   echo "== oidc: o BFF inicia o login no Authelia (PAR com o segredo real; sem usuário, sem sessão)"
-  loc=$(curl -s -o /dev/null -D - --max-time 15 -H 'X-Forwarded-Proto: https' -H "X-Forwarded-Host: $HOSTN" "$BFF/bff/login" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p' | head -n 1)
-  case "$loc" in "$AUTH"/api/oidc/authorization*client_id=gateway-admin-bff*request_uri=*) ok "GET /bff/login -> 302 ao Authelia com request_uri (PAR aceito: segredo do BFF confere com o digest; metadados/TLS do Authelia OK)" ;; *) bad "login não iniciou o fluxo (Location: ${loc:0:100})" ;; esac
-  cookies=$(curl -s -o /dev/null -D - --max-time 15 -H 'X-Forwarded-Proto: https' -H "X-Forwarded-Host: $HOSTN" "$BFF/bff/login" | tr -d '\r' | grep -i '^set-cookie' || true)
-  grep -qi 'secure' <<< "$cookies" && ok "cookies do fluxo OIDC com Secure (HTTPS reconhecido pelos cabeçalhos do proxy)" || bad "cookie sem Secure"
-  grep -qiE 'samesite=lax' <<< "$cookies" && ok "cookies do fluxo OIDC com SameSite=Lax" || bad "SameSite"
+  # Uma única requisição, sem seguir o redirecionamento: Host e X-Forwarded-* representam o domínio HTTPS que o BFF espera (proxy confiável); sem eles o redirect_uri não confere (500)
+  resp=$(curl -s -o /dev/null -D - --max-time 15 -H "Host: $HOSTN" -H 'X-Forwarded-Proto: https' -H "X-Forwarded-Host: $HOSTN" "$BFF/bff/login" | tr -d '\r' || true)
+  status=$(sed -n '1s/^HTTP\/[0-9.]* \([0-9]*\).*/\1/p' <<< "$resp")
+  loc=$(sed -n 's/^[Ll]ocation: //p' <<< "$resp" | head -n 1)
+  [ "$status" = 302 ] && ok "GET /bff/login = 302 (redirecionamento não seguido)" || bad "GET /bff/login: HTTP ${status:-sem resposta} (esperado 302)"
+  case "$loc" in "$AUTH"/api/oidc/authorization*client_id=gateway-admin-bff*request_uri=*) ok "Location aponta ao endpoint de autorização do Authelia com request_uri (PAR aceito: segredo do BFF confere com o digest; metadados/TLS do Authelia OK)" ;; *) bad "login não iniciou o fluxo (Location: ${loc:0:100})" ;; esac
+  cookies=$(grep -i '^set-cookie' <<< "$resp" || true)
+  [ -n "$cookies" ] || bad "nenhum cookie do fluxo OIDC emitido"
+  nbad=$(grep -vciE '; *secure(;|$)' <<< "$cookies" || true); [ -n "$cookies" ] && [ "$nbad" = 0 ] && ok "todos os cookies do fluxo OIDC com Secure (HTTPS reconhecido pelos cabeçalhos do proxy)" || bad "cookie sem Secure"
+  nbad=$(grep -vciE '; *httponly(;|$)' <<< "$cookies" || true); [ -n "$cookies" ] && [ "$nbad" = 0 ] && ok "todos os cookies do fluxo OIDC com HttpOnly" || bad "cookie sem HttpOnly"
+  nbad=$(grep -vciE '; *samesite=lax(;|$)' <<< "$cookies" || true); [ -n "$cookies" ] && [ "$nbad" = 0 ] && ok "todos os cookies do fluxo OIDC com SameSite=Lax" || bad "SameSite"
   ! grep -qi 'localStorage\|sessionStorage' <<< "$cookies" && ok "nenhum token em storage do navegador (só cookies HttpOnly do servidor)" || true
 fi
 

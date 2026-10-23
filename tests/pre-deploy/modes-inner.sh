@@ -151,5 +151,43 @@ STUB_STARTED=2026-10-22T20:00:00Z run bash "$S/post-deploy-check.sh" --verify ot
 run bash "$S/post-deploy-check.sh" --verify app
 grep -q "== app" "$OUTF" && ok "--verify executa as seções pedidas (app)" || bad "--verify sem seção"
 
+echo "== post-deploy-check.sh --verify oidc (BFF emulado: só aceita o domínio HTTPS esperado via Host e cabeçalhos do proxy)"
+cp /usr/bin/curl /tmp/curl.generic
+cat > /usr/bin/curl << 'EOS'
+#!/bin/bash
+echo "curl $*" >> "$CALLS"
+case "$*" in *"/bff/login"*) ;; *) printf '200'; exit 0 ;; esac
+host=0; proto=0; fhost=0
+for ((i = 1; i <= $#; i++)); do
+  if [ "${!i}" = -H ]; then j=$((i + 1)); case "${!j}" in "Host: gateway.home.doublesilva.com") host=1 ;; "X-Forwarded-Proto: https") proto=1 ;; "X-Forwarded-Host: gateway.home.doublesilva.com") fhost=1 ;; esac; fi
+  case "${!i}" in -L | --location) echo "SEGUIU O REDIRECIONAMENTO" >> "$CALLS" ;; esac
+done
+if [ $((host + proto + fhost)) -ne 3 ] || [ "${STUB_BFF:-}" = erro ]; then printf 'HTTP/1.1 500 Internal Server Error\r\n\r\n'; exit 0; fi
+loc='https://auth.home.doublesilva.com/api/oidc/authorization?client_id=gateway-admin-bff&request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3Aabc'
+ck1='.AspNetCore.OpenIdConnect.Nonce.x=v; path=/signin-oidc; secure; samesite=lax; httponly'
+ck2='.AspNetCore.Correlation.x=v; path=/signin-oidc; secure; samesite=lax; httponly'
+case "${STUB_BFF:-}" in
+  sem-secure) ck2='.AspNetCore.Correlation.x=v; path=/; samesite=lax; httponly' ;;
+  sem-httponly) ck2='.AspNetCore.Correlation.x=v; path=/; secure; samesite=lax' ;;
+  samesite-none) ck2='.AspNetCore.Correlation.x=v; path=/; secure; samesite=none; httponly' ;;
+  sem-cookie) ck1=; ck2= ;;
+  sem-par) loc='https://auth.home.doublesilva.com/api/oidc/authorization?client_id=gateway-admin-bff&state=x' ;;
+  location-errado) loc='https://outro.example/api/oidc/authorization?client_id=gateway-admin-bff&request_uri=x' ;;
+esac
+code=302; [ "${STUB_BFF:-}" = status-200 ] && code=200
+printf 'HTTP/1.1 %s Found\r\nLocation: %s\r\n' "$code" "$loc"
+[ -z "$ck1" ] || printf 'Set-Cookie: %s\r\n' "$ck1"
+[ -z "$ck2" ] || printf 'Set-Cookie: %s\r\n' "$ck2"
+printf '\r\n'
+EOS
+chmod +x /usr/bin/curl
+run bash "$S/post-deploy-check.sh" --verify oidc
+{ [ "$RC" = 0 ] && grep -q "= 302" "$OUTF" && grep -q "Location aponta" "$OUTF" && grep -q "Secure" "$OUTF" && grep -q "HttpOnly" "$OUTF" && grep -q "SameSite=Lax" "$OUTF" && ! grep -q "SEGUIU" "$CALLS" && ! grep -qE ' -L | --location' "$CALLS"; } && ok "oidc: /bff/login com Host e X-Forwarded-* do domínio HTTPS = 302 ao Authelia com PAR; cookies Secure, HttpOnly e SameSite=Lax; redirecionamento não seguido" || { bad "oidc no caminho feliz (rc=$RC)"; tail -n 8 "$OUTF"; }
+for m in erro status-200 sem-par location-errado sem-secure sem-httponly samesite-none sem-cookie; do
+  STUB_BFF=$m run bash "$S/post-deploy-check.sh" --verify oidc
+  [ "$RC" = 1 ] && grep -q '^\[FALHA\]' "$OUTF" && ok "oidc: falha real detectada ($m): exit 1" || { bad "oidc não detectou $m (rc=$RC)"; tail -n 4 "$OUTF"; }
+done
+cp /tmp/curl.generic /usr/bin/curl; chmod +x /usr/bin/curl
+
 printf '\nRESULTADO modos: %s PASS, %s FAIL\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
