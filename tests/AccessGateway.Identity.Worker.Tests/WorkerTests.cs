@@ -222,7 +222,7 @@ public class ServiceTests
 
     private sealed class Lifetime : IHostApplicationLifetime
     {
-        public bool Stopped;
+        public volatile bool Stopped;
         public CancellationToken ApplicationStarted => CancellationToken.None;
         public CancellationToken ApplicationStopping => CancellationToken.None;
         public CancellationToken ApplicationStopped => CancellationToken.None;
@@ -365,13 +365,13 @@ public class ServiceTests
             var o = new ProvisioningOptions { Enabled = true, PollIntervalSeconds = 1, HealthFile = TempHealth() };
             var s1 = Build(o, () => new FakeRuntime((_, _) => throw new OverPrivilegedRoleException("papel com privilégio demais")), out _, out var l1);
             await s1.StartAsync(CancellationToken.None);
-            await Task.Delay(500);
+            await Until(() => l1.Stopped, "falha fatal do papel publicada (saída 70)");
             await s1.StopAsync(CancellationToken.None);
             Assert.Equal((70, true), (Environment.ExitCode, l1.Stopped));
 
             var s2 = Build(o, () => throw new FileNotFoundException("/secrets/ca.crt"), out _, out var l2);
             await s2.StartAsync(CancellationToken.None);
-            await Task.Delay(500);
+            await Until(() => l2.Stopped, "falha de montagem publicada (saída 78)");
             await s2.StopAsync(CancellationToken.None);
             Assert.Equal((78, true), (Environment.ExitCode, l2.Stopped));
         }

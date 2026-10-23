@@ -15,6 +15,8 @@ IMG="agw-worker-lab:$$"
 PASS=0; FAIL=0
 ok() { printf '[PASS] %s\n' "$1" | tee -a "$OUT/run.log"; PASS=$((PASS + 1)); }
 bad() { printf '[FAIL] %s\n' "$1" | tee -a "$OUT/run.log"; FAIL=$((FAIL + 1)); }
+# grep -q fecha o pipe na primeira ocorrência; com pipefail o docker logs ainda escrevendo morre por SIGPIPE (141) e o teste falha mesmo com a linha presente: o log é lido inteiro antes.
+log_has() { local out; out=$(docker logs "$1" 2>&1) || return 1; grep -q -- "$2" <<< "$out"; }
 rnd() { od -An -tx1 -N24 /dev/urandom | tr -d ' \n'; }
 # shellcheck disable=SC2317  # chamada indiretamente pelo trap
 cleanup() {
@@ -150,7 +152,7 @@ ldap_has lab-off && bad "desabilitado escreveu no LLDAP" || ok "desabilitado: na
 [ "$(psqlq "SELECT count(*) FROM pg_stat_activity WHERE usename = 'agw_worker'")" = 0 ] && ok "desabilitado: nenhuma conexão com o banco" || bad "conexão com o banco com o worker desabilitado"
 [ "$(hval off state)" = Disabled ] && [ "$(hval off enabled)" = false ] && ok "saúde: Disabled" || bad "saúde do desabilitado"
 hc off && ok "healthcheck do desabilitado: saudável" || bad "healthcheck do desabilitado"
-docker logs "$ID-off" 2>&1 | grep -q "worker disabled" && ok "log informa worker desabilitado" || bad "log do desabilitado"
+log_has "$ID-off" "worker disabled" && ok "log informa worker desabilitado" || bad "log do desabilitado"
 [ "$(docker inspect -f '{{.State.Running}}' "$ID-off")" = true ] && ok "o processo continua em execução (não reinicia em laço)" || bad "o desabilitado terminou"
 docker logs "$ID-off" > "$OUT/log-off.log" 2>&1; worker_off off
 
@@ -292,7 +294,7 @@ sleep 6
 ST12B=$(op_state "$OPL"); printf 'estado depois do reinício: %s\n' "$ST12B" | tee -a "$OUT/run.log"
 [ "$ST12B" = "Succeeded:1:-" ] && ok "reinício: posse vencida ⇒ reconciliação provou o efeito no diretório e concluiu SEM reexecutar (tentativas = 1)" || bad "estado após reinício: $ST12B"
 [ "$(ldap_user_count)" = "$((BEFORE_USERS + 1))" ] && ok "uma única conta criada (sem efeito duplicado)" || bad "contas: $(ldap_user_count) (antes: $BEFORE_USERS)"
-docker logs "$ID-k2" 2>&1 | grep -q "recovered-expired-leases=1" && ok "a recuperação conservadora da inicialização tratou a posse vencida" || bad "recuperação não registrada"
+log_has "$ID-k2" "recovered-expired-leases=1" && ok "a recuperação conservadora da inicialização tratou a posse vencida" || bad "recuperação não registrada"
 worker_off k1; worker_off k2; reset_queue
 
 echo "== 13. desligamento ordenado (SIGTERM): a operação em andamento termina dentro do prazo"
@@ -302,7 +304,7 @@ worker s1 -e Provisioning__BatchSize=2 -e Provisioning__ShutdownGraceSeconds=30
 wait_for "primeira conta" "ldap_has lab-s1 || ldap_has lab-s2 || ldap_has lab-s3" 40
 docker stop -t 45 "$ID-s1" > /dev/null # o registro (4 s) está em andamento
 [ "$(docker inspect -f '{{.State.ExitCode}}' "$ID-s1")" = 0 ] && ok "desligamento ordenado: exit 0 dentro do prazo" || bad "exit do desligamento: $(docker inspect -f '{{.State.ExitCode}}' "$ID-s1")"
-docker logs "$ID-s1" 2>&1 | grep -q "worker stopping" && ok "log registra a parada sem novas aquisições" || bad "log de parada"
+log_has "$ID-s1" "worker stopping" && ok "log registra a parada sem novas aquisições" || bad "log de parada"
 [ "$(count_state Processing)" = 0 ] && ok "nenhuma operação ficou em Processing" || bad "operação presa em Processing"
 [ "$(count_state Succeeded)" -ge 1 ] && ok "a operação em andamento foi concluída e registrada antes de sair (Succeeded=$(count_state Succeeded))" || bad "nada concluído"
 [ "$(( $(count_state Succeeded) + $(count_state Pending) ))" = 6 ] && ok "estados consistentes: Succeeded=$(count_state Succeeded), Pending=$(count_state Pending)" || bad "estados após a parada"
