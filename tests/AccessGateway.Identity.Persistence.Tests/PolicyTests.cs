@@ -130,7 +130,7 @@ public class CpfProtectionFieldsTests
         Assert.Equal(32, await db.ScalarAsync<int>("SELECT octet_length(cpf_hmac) FROM identity.identities"));
 
         // as únicas colunas do CPF são opacas: bytea, identificador de chave e bytea
-        var columns = await db.ScalarAsync<string>("SELECT string_agg(column_name || ':' || data_type, ',' ORDER BY column_name) FROM information_schema.columns WHERE table_schema='identity' AND column_name LIKE 'cpf%'");
+        var columns = await db.ScalarAsync<string>("SELECT string_agg(column_name || ':' || data_type, ',' ORDER BY column_name) FROM information_schema.columns WHERE table_schema='identity' AND table_name='identities' AND column_name LIKE 'cpf%'");
         Assert.Equal("cpf_ciphertext:bytea,cpf_hmac:bytea,cpf_key_id:character varying", columns);
         // nem os 11 dígitos nem a forma pontuada aparecem na linha inteira
         var row = await db.ScalarAsync<string>("SELECT row_to_json(i)::text FROM identity.identities i");

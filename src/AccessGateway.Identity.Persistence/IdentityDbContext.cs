@@ -175,6 +175,22 @@ internal sealed class OidcIdentityLinkRecord
     public DateTimeOffset CreatedAt { get; set; }
 }
 
+/// <summary>Perfil do usuário autenticado, chaveado por <c>iss</c> + <c>sub</c> do provedor OIDC (T09.10.8). Hoje guarda só o CPF protegido (mesmo formato da identidade: AES-GCM + HMAC).</summary>
+internal sealed class UserProfileRecord
+{
+    public string Issuer { get; set; } = "";
+
+    public string Subject { get; set; } = "";
+
+    public byte[] CpfCiphertext { get; set; } = [];
+
+    public string CpfKeyId { get; set; } = "";
+
+    public byte[] CpfHmac { get; set; } = [];
+
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
 /// <summary>Vínculo identidade × aplicação (T09.9.1). A ausência da linha é a ausência de permissão.</summary>
 internal sealed class ApplicationAccessRecord
 {
@@ -242,6 +258,8 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
     public DbSet<InvitationRecord> Invitations => Set<InvitationRecord>();
 
     public DbSet<OidcIdentityLinkRecord> OidcIdentityLinks => Set<OidcIdentityLinkRecord>();
+
+    internal DbSet<UserProfileRecord> UserProfiles => Set<UserProfileRecord>();
 
     public DbSet<ApplicationRecord> Applications => Set<ApplicationRecord>();
 
@@ -358,6 +376,26 @@ internal sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> opti
             e.HasIndex(x => new { x.Issuer, x.Subject }).IsUnique().HasDatabaseName("ux_oidc_links_issuer_subject");
             e.HasIndex(x => new { x.PersonId, x.Issuer }).IsUnique().HasDatabaseName("ux_oidc_links_person_issuer");
             e.HasOne<IdentityRecord>().WithMany().HasForeignKey(x => x.PersonId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_oidc_links_identity");
+        });
+
+        modelBuilder.Entity<UserProfileRecord>(e =>
+        {
+            e.ToTable("user_profiles", t =>
+            {
+                t.HasCheckConstraint("ck_user_profiles_issuer", "issuer ~ '^[\x21-\x7E]+$' AND issuer ~ '^https?://'");
+                t.HasCheckConstraint("ck_user_profiles_subject", "subject ~ '^[\x21-\x7E]+$'");
+                t.HasCheckConstraint("ck_user_profiles_cpf_ciphertext", "octet_length(cpf_ciphertext) BETWEEN 1 AND 1024");
+                t.HasCheckConstraint("ck_user_profiles_cpf_hmac", "octet_length(cpf_hmac) = 32");
+                t.HasCheckConstraint("ck_user_profiles_cpf_key_id", "cpf_key_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$'");
+            });
+            e.HasKey(x => new { x.Issuer, x.Subject }).HasName("pk_user_profiles");
+            e.Property(x => x.Issuer).HasColumnName("issuer").HasMaxLength(256).IsRequired();
+            e.Property(x => x.Subject).HasColumnName("subject").HasMaxLength(256).IsRequired();
+            e.Property(x => x.CpfCiphertext).HasColumnName("cpf_ciphertext").IsRequired();
+            e.Property(x => x.CpfKeyId).HasColumnName("cpf_key_id").HasMaxLength(64).IsRequired();
+            e.Property(x => x.CpfHmac).HasColumnName("cpf_hmac").IsRequired();
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
+            e.HasIndex(x => x.CpfHmac).IsUnique().HasDatabaseName("ux_user_profiles_cpf_hmac");
         });
 
         modelBuilder.Entity<ApplicationRecord>(e =>

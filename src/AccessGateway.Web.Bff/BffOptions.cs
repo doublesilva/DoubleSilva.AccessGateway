@@ -45,6 +45,13 @@ public sealed class BffOptions
     public string WebRoot { get; set; } = "";
 
     public int UpstreamTimeoutSeconds { get; set; } = 15;
+
+    /// <summary>
+    /// Meu Perfil (T09.10.8). Desligado (padrão): comportamento anterior — só quem está em <see cref="AdminGroup"/> recebe sessão e <c>/api/me</c> não existe.
+    /// Ligado: qualquer usuário autenticado recebe sessão, mas SÓ <c>/api/me</c> e <c>/api/me/cpf</c> lhe são encaminhados; as rotas administrativas continuam exigindo o grupo administrativo.
+    /// O cliente OIDC do BFF precisa então ter também a audience de perfil no Authelia.
+    /// </summary>
+    public bool ProfileEnabled { get; set; }
 }
 
 public sealed class BffOptionsValidator : IValidateOptions<BffOptions>

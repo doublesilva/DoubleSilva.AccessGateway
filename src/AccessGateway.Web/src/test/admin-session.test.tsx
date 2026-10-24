@@ -7,7 +7,7 @@ import { AdminShell, loginUrl } from '../admin/AdminShell';
 
 /** Consulta de sessão (/bff/user): 401 é estado não autenticado, sem repetição; uma consulta por montagem ou ação explícita. */
 
-const ME: Session = { name: 'Ana Admin', username: 'ana', email: 'ana@example.test', csrfToken: 'csrf-token-XYZ-123456789', publicBaseUrl: null };
+const ME: Session = { isAdmin: true, name: 'Ana Admin', username: 'ana', email: 'ana@example.test', csrfToken: 'csrf-token-XYZ-123456789', publicBaseUrl: null };
 const ok = <T,>(data: T): Result<T> => ({ ok: true, data });
 const fail = (kind: 'unauthenticated' | 'network' | 'failed'): Result<Session> => ({ ok: false, error: { kind } });
 

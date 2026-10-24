@@ -35,10 +35,14 @@ describe('proteção de credenciais no código-fonte', () => {
     }
   });
 
-  it('a área administrativa só fala com o BFF de mesma origem (/bff, /api/admin/users, /api/admin/invitations e /api/admin/audit-events) e os comandos levam CSRF', () => {
+  it('a área administrativa só fala com o BFF de mesma origem (/bff, /api/admin/users, /api/admin/invitations e /api/admin/audit-events e o perfil /api/me) e os comandos levam CSRF', () => {
     const api = read('src/api/admin.ts');
     const paths = [...api.matchAll(/['`](\/(?:bff|api)\/[^'`?$]*)/g)].map((m) => m[1]!.replace(/\/$/, ''));
-    for (const p of paths) expect(p, p).toMatch(/^\/(bff\/(user|logout)|api\/admin\/(users|invitations|audit-events))/);
+    for (const p of paths) expect(p, p).toMatch(/^\/(bff\/(user|logout)|api\/admin\/(users|invitations|audit-events)|api\/me(\/cpf)?$)/);
+    const profile = api.slice(api.indexOf('async profile'), api.indexOf('async logout'));
+    expect(profile).toContain("call('GET', '/api/me'");
+    expect(profile).toContain("call('PUT', '/api/me/cpf', { csrf, body: { cpf } })"); // o CPF vai no corpo, nunca na URL
+    expect(profile).not.toMatch(/call\('(GET|PUT)', [`'][^`',]*(\$\{|\?)/); // nenhum dado na URL (nem consulta nem interpolação)
     expect(api).toContain("credentials: 'same-origin'");
     expect(api).toContain("'X-CSRF-Token'");
     expect(api).toContain("'Idempotency-Key'");

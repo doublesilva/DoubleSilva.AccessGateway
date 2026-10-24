@@ -59,12 +59,13 @@ if want db; then
   echo "== db: migrations, papéis e privilégios (consulta ao banco real pelo socket local do contêiner)"
   pq() { docker exec "$DB_C" psql -U agw_admin -d accessgateway -X -At -c "$1"; }
   n=$(pq "select count(*) from identity.__ef_migrations_history" 2> /dev/null || echo erro)
-  [ "$n" = "${AGW_PD_MIGRATIONS:-15}" ] && ok "migrations aplicadas: $n (esperado ${AGW_PD_MIGRATIONS:-15})" || bad "migrations: $n (esperado ${AGW_PD_MIGRATIONS:-15})"
+  [ "$n" = "${AGW_PD_MIGRATIONS:-16}" ] && ok "migrations aplicadas: $n (esperado ${AGW_PD_MIGRATIONS:-16})" || bad "migrations: $n (esperado ${AGW_PD_MIGRATIONS:-16})"
   [ "$(pq "select count(*) from information_schema.tables where table_schema='identity'")" -ge 10 ] && ok "tabelas do esquema identity criadas" || bad "poucas tabelas em identity"
   [ "$(pq "select count(*) from pg_roles where rolname in ('agw_api_ro','agw_api','agw_invite','agw_authz') and rolcanlogin and has_database_privilege(rolname,'accessgateway','CONNECT')")" = 4 ] && ok "4 papéis da aplicação: LOGIN e CONNECT (concedidos por identity-roles.sql depois das migrations)" || bad "papéis/CONNECT"
   [ "$(pq "select count(*) from pg_roles where rolname in ('agw_worker','agw_monitor') and rolcanlogin")" = 0 ] && ok "agw_worker e agw_monitor continuam sem LOGIN" || bad "worker/monitor com login"
   [ "$(pq "select concat(has_table_privilege('agw_authz','identity.authorization_decision_source','SELECT')::int, has_table_privilege('agw_authz','identity.identities','SELECT')::int)" 2> /dev/null)" = "10" ] && ok "agw_authz: SELECT só na visão de decisão" || bad "privilégios de agw_authz"
   [ "$(pq "select has_table_privilege('agw_api_ro','identity.identities','SELECT')::int")" = 0 ] && ok "agw_api_ro sem acesso à tabela de identidades (só visões)" || bad "agw_api_ro lê identities"
+  [ "$(pq "select concat(has_table_privilege('agw_api','identity.user_profiles','SELECT')::int, has_table_privilege('agw_api','identity.user_profiles','INSERT')::int, has_table_privilege('agw_api','identity.user_profiles','UPDATE')::int, has_table_privilege('agw_api','identity.user_profiles','DELETE')::int, has_table_privilege('agw_api_ro','identity.user_profiles','SELECT')::int, has_table_privilege('agw_authz','identity.user_profiles','SELECT')::int, has_table_privilege('agw_invite','identity.user_profiles','SELECT')::int)" 2> /dev/null)" = "1100000" ] && ok "perfis (CPF cifrado): agw_api só SELECT/INSERT; nenhum outro papel acessa user_profiles" || bad "privilégios de user_profiles"
   [ "$(pq "select has_table_privilege('agw_api','identity.identities','DELETE')::int + has_table_privilege('agw_invite','identity.admin_audit_events','UPDATE')::int")" = 0 ] && ok "sem DELETE em identities (agw_api) e sem UPDATE na auditoria (agw_invite)" || bad "privilégio excessivo"
   [ "$(pq "select count(*) from pg_roles where rolname like 'agw\_%' and rolname <> 'agw_admin' and (rolsuper or rolcreaterole or rolcreatedb or rolreplication)")" = 0 ] && ok "nenhum papel do módulo com atributos administrativos" || bad "papel administrativo"
   [ "$(pq "select count(*) from identity.identities")" = 0 ] && say "identities vazia (esperado no primeiro Deploy; nenhum dado de teste foi criado)" || say "identities tem linhas (informativo)"
@@ -76,6 +77,8 @@ if want auth; then
     [ "$(code "$API$u")" = 401 ] && ok "API GET $u sem token = 401" || bad "API GET $u sem token: $(code "$API$u")"
   done
   [ "$(code -H 'Authorization: Bearer lixo' "$API/api/admin/users")" = 401 ] && ok "API: token lixo = 401" || bad "token lixo aceito"
+  [ "$(code "$API/api/me")" = 401 ] && ok "API GET /api/me sem token = 401" || bad "API /api/me sem token: $(code "$API/api/me")"
+  [ "$(code -H 'Authorization: Bearer lixo' "$API/api/me")" = 401 ] && ok "API /api/me: token lixo = 401" || bad "/api/me aceitou token lixo"
   b64() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
   EXPV=$(( $(date +%s) + 3600 )); ISS=${AGW_PD_ISSUER:-$AUTH}
   PAY=$(b64 "{\"iss\":\"$ISS\",\"aud\":\"accessgateway-admin-api\",\"sub\":\"forjado\",\"groups\":[\"gateway-admin\"],\"exp\":$EXPV}")

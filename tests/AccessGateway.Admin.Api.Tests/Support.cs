@@ -46,6 +46,10 @@ internal static class LabEnv
     public const string AuthzPassword = "Lab-authz-pw-0004"; // fictícia (agw_authz)
     public const string AuthzAudience = "accessgateway-authorization";
     public const string ConsumerClient = "lab-consumer"; // cliente permitido a consultar a autorização
+    public const string ProfileAudience = "accessgateway-profile";
+    public const string ProfilePortalClient = "lab-profile-portal"; // cpf + cpf:write (o BFF do portal)
+    public const string ProfileCpfClient = "lab-profile-cpf"; // só leitura do CPF (ex.: Saldo360)
+    public const string ProfileBasicClient = "lab-profile-basic"; // listado, sem nenhum atributo (não recebe o CPF)
     public const string OtherConsumerClient = "lab-other-consumer"; // cliente do Authelia com a mesma audience, mas FORA da lista permitida
 
     public static string AutheliaUrl => Environment.GetEnvironmentVariable("AUTHELIA_URL")!;
@@ -199,6 +203,7 @@ internal sealed class ApiFactory : WebApplicationFactory<AdminApiMarker>
         {
             s.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, o => o.BackchannelHttpHandler = new AutheliaForwardingHandler());
             s.Configure<JwtBearerOptions>(AdminApiPolicies.AuthorizationScheme, o => o.BackchannelHttpHandler = new AutheliaForwardingHandler());
+            s.Configure<JwtBearerOptions>(AdminApiPolicies.ProfileScheme, o => o.BackchannelHttpHandler = new AutheliaForwardingHandler());
             _services?.Invoke(s);
         });
     }
@@ -313,6 +318,13 @@ internal sealed class ApiLab : IAsyncDisposable
         ["AdminApi:ResourceAuthorization:Database:Username"] = "agw_authz",
         ["AdminApi:ResourceAuthorization:Database:PasswordFile"] = AuthzPasswordFile,
         ["AdminApi:ResourceAuthorization:Database:SslMode"] = "Disable",
+        ["AdminApi:Profile:Audience"] = LabEnv.ProfileAudience,
+        ["AdminApi:Profile:Clients:0:ClientId"] = LabEnv.ProfilePortalClient,
+        ["AdminApi:Profile:Clients:0:Attributes:0"] = "cpf",
+        ["AdminApi:Profile:Clients:0:Attributes:1"] = "cpf:write",
+        ["AdminApi:Profile:Clients:1:ClientId"] = LabEnv.ProfileCpfClient,
+        ["AdminApi:Profile:Clients:1:Attributes:0"] = "cpf",
+        ["AdminApi:Profile:Clients:2:ClientId"] = LabEnv.ProfileBasicClient,
         ["AdminApi:RateLimiting:AcceptPermitLimit"] = "100000", // os testes funcionais não são limitados
         ["AdminApi:RateLimiting:AcceptGlobalPermitLimit"] = "100000",
         ["AdminApi:Cpf:EncryptionKeysDirectory"] = Path.Combine(_dir, "cpf"),

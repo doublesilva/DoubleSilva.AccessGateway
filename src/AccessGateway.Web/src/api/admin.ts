@@ -24,7 +24,10 @@ export type Provisioning = {
   lastSucceededIdentityVersion: number | null;
 };
 
-export type Session = { name: string | null; username: string | null; email: string | null; csrfToken: string; publicBaseUrl: string | null };
+export type Session = { name: string | null; username: string | null; email: string | null; csrfToken: string; publicBaseUrl: string | null; isAdmin: boolean };
+
+/** Perfil do próprio usuário (GET /api/me). O CPF vem em 11 dígitos, só em memória; `cpf` é nulo quando ainda não foi cadastrado. */
+export type Profile = { cpfRegistered: boolean; cpf: string | null };
 
 export type InvitationStatus = 'Pending' | 'Consumed' | 'Expired' | 'Revoked';
 
@@ -70,6 +73,8 @@ export type AdminError =
   | { kind: 'csrf' }
   | { kind: 'validation'; fields: string[] }
   | { kind: 'conflict'; fields: string[] } // CPF/e-mail/username já em uso
+  | { kind: 'cpf-already-registered' } // o perfil já tem outro CPF: a troca é administrativa
+  | { kind: 'cpf-in-use' } // o CPF pertence a outra pessoa (não se informa a quem)
   | { kind: 'version-conflict' }
   | { kind: 'invalid-transition' }
   | { kind: 'activation-not-ready'; pendingSteps: string[] }
@@ -100,6 +105,8 @@ export interface AdminApi {
   listInvitations(q: InvitationQuery, signal?: AbortSignal): Promise<Result<InvitationPage>>;
   createInvitation(input: { email: string; validityHours: number }, csrf: string): Promise<Result<CreatedInvitation>>;
   revokeInvitation(id: string, csrf: string): Promise<Result<RevokeResult>>;
+  profile(signal?: AbortSignal): Promise<Result<Profile>>;
+  registerCpf(cpf: string, csrf: string): Promise<Result<Profile>>;
 }
 
 const DEFAULT_RETRY = 60;
@@ -163,6 +170,8 @@ function failure(res: Response, json: Record<string, unknown>): AdminError {
       if (c === 'invitation-limit-reached') return { kind: 'invitation-limit-reached' };
       if (c === 'invitation-expired') return { kind: 'invitation-expired' };
       if (c === 'invitation-consumed') return { kind: 'invitation-consumed' };
+      if (c === 'cpf-already-registered') return { kind: 'cpf-already-registered' };
+      if (c === 'cpf-in-use') return { kind: 'cpf-in-use' };
       return { kind: 'conflict', fields: strings(json.fields) };
     case 503: return c === 'outcome-unknown' ? { kind: 'outcome-unknown' } : { kind: 'unavailable' };
     default: return { kind: 'failed' };
@@ -205,8 +214,23 @@ export function createAdminApi(fetchImpl: typeof fetch = (...a) => fetch(...a)):
       const r = await call('GET', '/bff/user', { signal });
       if (r === 'network') return fail({ kind: 'network' });
       if (r.res.status === 200 && typeof r.json.csrfToken === 'string')
-        return { ok: true, data: { name: typeof r.json.name === 'string' ? r.json.name : null, username: typeof r.json.username === 'string' ? r.json.username : null, email: typeof r.json.email === 'string' ? r.json.email : null, csrfToken: r.json.csrfToken, publicBaseUrl: typeof r.json.publicBaseUrl === 'string' ? r.json.publicBaseUrl : null } };
+        return { ok: true, data: { name: typeof r.json.name === 'string' ? r.json.name : null, username: typeof r.json.username === 'string' ? r.json.username : null, email: typeof r.json.email === 'string' ? r.json.email : null, csrfToken: r.json.csrfToken, publicBaseUrl: typeof r.json.publicBaseUrl === 'string' ? r.json.publicBaseUrl : null, isAdmin: r.json.isAdmin !== false } };
       return fail(r.res.status === 401 ? { kind: 'unauthenticated' } : { kind: 'failed' });
+    },
+
+    async profile(signal) {
+      const r = await call('GET', '/api/me', { signal });
+      if (r === 'network') return fail({ kind: 'network' });
+      if (r.res.status !== 200) return fail(failure(r.res, r.json));
+      if (typeof r.json.cpfRegistered !== 'boolean') return fail({ kind: 'failed' });
+      return { ok: true, data: { cpfRegistered: r.json.cpfRegistered, cpf: typeof r.json.cpf === 'string' ? r.json.cpf : null } };
+    },
+
+    async registerCpf(cpf, csrf) {
+      const r = await call('PUT', '/api/me/cpf', { csrf, body: { cpf } }); // o CPF vai SÓ no corpo (nunca na URL)
+      if (r === 'network') return fail({ kind: 'network' });
+      if (r.res.status !== 200 && r.res.status !== 201) return fail(failure(r.res, r.json));
+      return { ok: true, data: { cpfRegistered: true, cpf: null } };
     },
 
     async logout(csrf) {

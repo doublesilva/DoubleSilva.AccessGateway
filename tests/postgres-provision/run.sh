@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # T09.10.4 — Laboratório do provisionamento do PostgreSQL do AccessGateway (deploy/server/provision-postgres.sh): contêineres e volumes DESCARTÁVEIS
 # (nomes únicos), diretório /etc de ensaio em .tmp, segredos fictícios gerados pelo próprio script. Prova também que o dono SEM CREATEROLE/SUPERUSER aplica as
-# 15 migrations (efbundle real) e depois identity-roles.sql com os papéis pré-criados. Não acessa o Home Server nem o PostgreSQL do Saldo360.
+# 16 migrations (efbundle real) e depois identity-roles.sql com os papéis pré-criados. Não acessa o Home Server nem o PostgreSQL do Saldo360.
 set -Eeuo pipefail
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.."
@@ -61,7 +61,7 @@ fi
 PGPASS_DIR="$OUT/pgp"; mkdir -p "$PGPASS_DIR"
 { printf 'accessgateway-postgres:5432:accessgateway:agw_owner:'; tr -d '\r\n' < "$AGW_PROV_ETC/deploy/db-owner.pw" | sed 's/[\\:]/\\&/g'; printf '\n'; } > "$PGPASS_DIR/pgpass"; chmod 600 "$PGPASS_DIR/pgpass"
 docker run --rm --network "$ID-net" -e PGPASSFILE=/pg/pgpass -v "$HOST_REPO/$PGPASS_DIR:/pg:ro" -v "$HOST_REPO/.tmp/t09.10.1/bundle:/bundle:ro" "$SDK" /bundle/efbundle --connection "Host=accessgateway-postgres;Port=5432;Database=accessgateway;Username=agw_owner" > "$OUT/migrate.log" 2>&1 \
-  && ok "efbundle (15 migrations) aplicado pelo dono NOSUPERUSER/NOCREATEROLE, autenticado por PGPASSFILE" || bad "efbundle: $(tail -n 4 "$OUT/migrate.log")"
+  && ok "efbundle (16 migrations) aplicado pelo dono NOSUPERUSER/NOCREATEROLE, autenticado por PGPASSFILE" || bad "efbundle: $(tail -n 4 "$OUT/migrate.log")"
 ownerpsql() { cat "$PGPASS_DIR/pgpass" | docker run --rm -i --network "$ID-net" --user 0 -v "$HOST_REPO/scripts/sql:/sql:ro" --entrypoint sh "$PG" -c 'cat > /tmp/pgpass; chmod 600 /tmp/pgpass; PGPASSFILE=/tmp/pgpass exec psql "$@"' sh -h accessgateway-postgres -U agw_owner -d accessgateway -X "$@"; }
 ownerpsql -v ON_ERROR_STOP=1 -q -f /sql/identity-roles.sql > "$OUT/roles.log" 2>&1   && ok "identity-roles.sql aplicado DEPOIS das migrations, pelo dono, com os papéis pré-criados (sem CREATEROLE)" || bad "identity-roles.sql: $(tail -n 3 "$OUT/roles.log")"
 ownerpsql -v ON_ERROR_STOP=1 -q -f /sql/identity-roles.sql > /dev/null 2>&1 && ok "identity-roles.sql idempotente" || bad "identity-roles.sql não idempotente"

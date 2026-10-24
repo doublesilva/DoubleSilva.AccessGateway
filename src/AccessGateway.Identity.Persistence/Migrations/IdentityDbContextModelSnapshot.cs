@@ -740,6 +740,61 @@ namespace AccessGateway.Identity.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AccessGateway.Identity.Persistence.UserProfileRecord", b =>
+                {
+                    b.Property<string>("Issuer")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("issuer");
+
+                    b.Property<string>("Subject")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("subject");
+
+                    b.Property<byte[]>("CpfCiphertext")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("cpf_ciphertext");
+
+                    b.Property<byte[]>("CpfHmac")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("cpf_hmac");
+
+                    b.Property<string>("CpfKeyId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("cpf_key_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("Issuer", "Subject")
+                        .HasName("pk_user_profiles");
+
+                    b.HasIndex("CpfHmac")
+                        .IsUnique()
+                        .HasDatabaseName("ux_user_profiles_cpf_hmac");
+
+                    b.ToTable("user_profiles", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_user_profiles_cpf_ciphertext", "octet_length(cpf_ciphertext) BETWEEN 1 AND 1024");
+
+                            t.HasCheckConstraint("ck_user_profiles_cpf_hmac", "octet_length(cpf_hmac) = 32");
+
+                            t.HasCheckConstraint("ck_user_profiles_cpf_key_id", "cpf_key_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$'");
+
+                            t.HasCheckConstraint("ck_user_profiles_issuer", "issuer ~ '^[!-~]+$' AND issuer ~ '^https?://'");
+
+                            t.HasCheckConstraint("ck_user_profiles_subject", "subject ~ '^[!-~]+$'");
+                        });
+                });
+
             modelBuilder.Entity("AccessGateway.Identity.Persistence.UsernameReservation", b =>
                 {
                     b.Property<string>("Username")

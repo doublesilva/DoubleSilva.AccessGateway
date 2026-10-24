@@ -45,7 +45,7 @@ public class AdminAuditReaderTests
         await using var db = await TestDatabase.CreateAsync();
         await Insert(db, "s1", "CreateUser", "Succeeded", T);
         var rows = await db.ScalarAsync<string>("SELECT string_agg(event_id::text, ',' ORDER BY event_id) FROM identity.admin_audit_events");
-        var objectsSql = "SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname <> 'admin_audit_events_for_read' AND c.relname NOT LIKE '%admin_idem%' AND c.relname NOT LIKE '%invitation%' AND c.relname NOT LIKE '%password_setup%' AND c.relname NOT LIKE '%application%' AND c.relname NOT LIKE '%oidc%' AND c.relname NOT LIKE '%authorization_decision%'";
+        var objectsSql = "SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname <> 'admin_audit_events_for_read' AND c.relname NOT LIKE '%admin_idem%' AND c.relname NOT LIKE '%invitation%' AND c.relname NOT LIKE '%password_setup%' AND c.relname NOT LIKE '%application%' AND c.relname NOT LIKE '%oidc%' AND c.relname NOT LIKE '%user_profiles%' AND c.relname NOT LIKE '%authorization_decision%'";
         var objects = await db.ScalarAsync<string>(objectsSql);
         var previous = IdentityDatabase.MigrationNames().ToList().BeforeMigration("AdminAuditEventsReadView");
 

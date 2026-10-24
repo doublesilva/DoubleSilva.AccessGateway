@@ -7,7 +7,7 @@ import { buildInviteLink } from '../admin/CreateInvitationPage';
 
 const CSRF = 'csrf-token-XYZ-123456789';
 const ORIGIN = 'https://portal.example.test';
-const ME = { name: 'Ana Admin', username: 'ana', email: 'ana@example.test', csrfToken: CSRF, publicBaseUrl: ORIGIN };
+const ME = { isAdmin: true, name: 'Ana Admin', username: 'ana', email: 'ana@example.test', csrfToken: CSRF, publicBaseUrl: ORIGIN };
 const TOKEN = 'agwi_' + 'T'.repeat(43);
 const ID1 = '11111111-1111-4111-8111-111111111111';
 
@@ -28,6 +28,8 @@ function mockAdmin() {
     update: vi.fn<AdminApi['update']>(),
     setStatus: vi.fn<AdminApi['setStatus']>(),
     listAudit: vi.fn<AdminApi['listAudit']>(async () => ok({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 })),
+    profile: vi.fn<AdminApi['profile']>(async () => ok({ cpfRegistered: false, cpf: null })),
+    registerCpf: vi.fn<AdminApi['registerCpf']>(async () => ok({ cpfRegistered: true, cpf: null })),
     listInvitations: vi.fn<AdminApi['listInvitations']>(async () => ok(pageOf([inv()]))),
     createInvitation: vi.fn<AdminApi['createInvitation']>(async (i) => ok({ invitationId: ID1, email: i.email, createdAt: '2030-01-01T10:00:00Z', expiresAt: '2030-01-04T10:00:00Z', token: TOKEN })),
     revokeInvitation: vi.fn<AdminApi['revokeInvitation']>(async (id) => ok({ invitationId: id, changed: true, revokedAt: '2030-01-02T10:00:00Z' })),

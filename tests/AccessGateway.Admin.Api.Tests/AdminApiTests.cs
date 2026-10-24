@@ -199,11 +199,20 @@ public class AdminApiTests(AdminApiFixture f) : IClassFixture<AdminApiFixture>
     public void Toda_rota_administrativa_exige_a_politica_e_o_unico_anonimo_e_a_saude()
     {
         var endpoints = f.Factory.Services.GetServices<EndpointDataSource>().SelectMany(e => e.Endpoints).OfType<RouteEndpoint>().ToList();
-        var api = endpoints.Where(e => e.RoutePattern.RawText!.StartsWith("/api", StringComparison.Ordinal) && !e.RoutePattern.RawText.StartsWith("/api/invitations/", StringComparison.Ordinal) && !e.RoutePattern.RawText.StartsWith("/api/authorization/", StringComparison.Ordinal)).ToList();
+        var api = endpoints.Where(e => e.RoutePattern.RawText!.StartsWith("/api", StringComparison.Ordinal) && !e.RoutePattern.RawText.StartsWith("/api/invitations/", StringComparison.Ordinal) && !e.RoutePattern.RawText.StartsWith("/api/authorization/", StringComparison.Ordinal) && !e.RoutePattern.RawText.StartsWith("/api/me", StringComparison.Ordinal)).ToList();
         // T09.9.2: a consulta de autorização NÃO usa a política administrativa: exige a sua própria (esquema, audience e cliente próprios)
         var authz = endpoints.Single(e => e.RoutePattern.RawText == "/api/authorization/me/applications/{applicationKey}");
         Assert.Contains(authz.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == AdminApiPolicies.Authorization);
         Assert.DoesNotContain(authz.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == AdminApiPolicies.Admin);
+        // T09.10.8: o perfil do usuário autenticado (/api/me) também tem política PRÓPRIA (esquema, audience e cliente de perfil), nunca a administrativa, e é limitado por iss+sub
+        var me = endpoints.Where(e => e.RoutePattern.RawText!.StartsWith("/api/me", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["/api/me", "/api/me/cpf"], me.Select(e => e.RoutePattern.RawText!).Order().ToArray());
+        Assert.All(me, e =>
+        {
+            Assert.Contains(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == AdminApiPolicies.Profile);
+            Assert.DoesNotContain(e.Metadata.GetOrderedMetadata<IAuthorizeData>(), a => a.Policy == AdminApiPolicies.Admin);
+            Assert.NotNull(e.Metadata.GetMetadata<AdminRateLimitedMarker>());
+        });
         Assert.NotNull(endpoints.Single(e => e.RoutePattern.RawText == "/api/invitations/accept").Metadata.GetMetadata<PublicRateLimitedMarker>()); // público, mas limitado por origem e no total
         Assert.NotNull(endpoints.Single(e => e.RoutePattern.RawText == "/api/invitations/set-password").Metadata.GetMetadata<PublicRateLimitedMarker>()); // T09.7.3: mesma proteção
         Assert.NotEmpty(api);

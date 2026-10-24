@@ -34,6 +34,31 @@ public sealed class AdminApiOptions
         public DatabaseOptions Database { get; set; } = new();
     }
 
+    /// <summary>Perfil compartilhado do usuário autenticado (<c>/api/me</c>, T09.10.8). Sem clientes configurados o recurso fica DESLIGADO (toda chamada responde 403).</summary>
+    public ProfileOptions Profile { get; set; } = new();
+
+    public sealed class ProfileOptions
+    {
+        public const string AttributeCpf = "cpf";
+
+        public const string AttributeCpfWrite = "cpf:write";
+
+        /// <summary>Audience do access token aceito por <c>/api/me</c> (≠ da administrativa e ≠ da de autorização: um token emitido para outra audiência nunca é reaproveitado). Padrão <c>accessgateway-profile</c>.</summary>
+        public string Audience { get; set; } = "accessgateway-profile";
+
+        /// <summary>Clientes OIDC (<c>client_id</c> do Authelia) autorizados e os atributos de cada um. Sem o atributo <c>cpf</c> o campo nunca é devolvido; <c>cpf:write</c> permite cadastrar o CPF do próprio usuário.</summary>
+        public List<ProfileClientOptions> Clients { get; set; } = [];
+
+        public bool Enabled => Clients.Count > 0;
+    }
+
+    public sealed class ProfileClientOptions
+    {
+        public string ClientId { get; set; } = "";
+
+        public List<string> Attributes { get; set; } = [];
+    }
+
     /// <summary>Conexão da aceitação pública (agw_invite), com arquivo de senha PRÓPRIO.</summary>
     public DatabaseOptions AcceptDatabase { get; set; } = new();
 
@@ -230,6 +255,18 @@ public sealed class AdminApiOptionsValidator : IValidateOptions<AdminApiOptions>
         var others = new[] { o.Database.PasswordFile, o.WriteDatabase.PasswordFile, o.AcceptDatabase.PasswordFile };
         if (!string.IsNullOrWhiteSpace(ra.Database.PasswordFile) && others.Any(x => !string.IsNullOrWhiteSpace(x) && string.Equals(Path.GetFullPath(x), Path.GetFullPath(ra.Database.PasswordFile), StringComparison.Ordinal)))
             errors.Add("ResourceAuthorization:Database deve usar arquivo de senha próprio");
+
+        var pf = o.Profile;
+        if (pf.Enabled)
+        {
+            if (string.IsNullOrWhiteSpace(pf.Audience)) errors.Add("Profile:Audience é obrigatório");
+            else if (string.Equals(pf.Audience, o.Authentication.Audience, StringComparison.Ordinal) || string.Equals(pf.Audience, ra.Audience, StringComparison.Ordinal))
+                errors.Add("Profile:Audience deve ser diferente das audiences administrativa e de autorização");
+            if (pf.Clients.Any(c => !System.Text.RegularExpressions.Regex.IsMatch(c?.ClientId ?? "", "^[A-Za-z0-9._-]{1,64}$"))) errors.Add("Profile:Clients contém ClientId inválido");
+            if (pf.Clients.Where(c => c is not null).GroupBy(c => c.ClientId, StringComparer.Ordinal).Any(g => g.Count() > 1)) errors.Add("Profile:Clients contém ClientId repetido");
+            if (pf.Clients.Any(c => c is null || c.Attributes is null || c.Attributes.Any(x => x is not (AdminApiOptions.ProfileOptions.AttributeCpf or AdminApiOptions.ProfileOptions.AttributeCpfWrite)))) errors.Add("Profile:Clients contém atributo desconhecido (permitidos: cpf, cpf:write)");
+            if (pf.Clients.Any(c => c?.Attributes is not null && c.Attributes.Contains(AdminApiOptions.ProfileOptions.AttributeCpfWrite) && !c.Attributes.Contains(AdminApiOptions.ProfileOptions.AttributeCpf))) errors.Add("Profile:Clients: cpf:write exige também cpf");
+        }
 
         var idem = o.Idempotency;
         if (string.IsNullOrWhiteSpace(idem.HmacKeyFile) || !File.Exists(idem.HmacKeyFile)) errors.Add("Idempotency:HmacKeyFile ausente ou inexistente");

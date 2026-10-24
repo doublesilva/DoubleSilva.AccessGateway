@@ -465,6 +465,113 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
         _ = csrf;
     }
 
+    // ---------- Meu Perfil (T09.10.8) ----------
+
+    private sealed class RecordingHandler : HttpMessageHandler
+    {
+        public List<(HttpMethod Method, string Path, string? Auth, string Body)> Calls { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+            lock (Calls) Calls.Add((request.Method, request.RequestUri!.PathAndQuery, request.Headers.Authorization?.ToString(), body));
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+        }
+    }
+
+    private static Dictionary<string, string?> ProfileConfig()
+    {
+        var c = Config();
+        c["Bff:ProfileEnabled"] = "true";
+        return c;
+    }
+
+    [LabFact]
+    public async Task Sem_ProfileEnabled_nada_muda_e_as_rotas_de_perfil_nao_existem()
+    {
+        await using var api = f.Lab.Factory();
+        var upstream = new RecordingHandler();
+        await using var bff = NewBff(api, upstream: () => upstream);
+        using var browser = Browser(bff);
+        var (jar, csrf) = await SignedIn(browser); // administrador
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Get, "/api/me", jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Put, "/api/me/cpf", jar, new { cpf = "x" }, Csrf(csrf))).StatusCode);
+        Assert.Empty(upstream.Calls);
+        var me = JsonDocument.Parse(await (await Send(browser, HttpMethod.Get, "/bff/user", jar)).Content.ReadAsStringAsync()).RootElement;
+        Assert.True(me.GetProperty("isAdmin").GetBoolean());
+
+        var jar2 = new Jar(); // quem não é administrador continua sem sessão
+        var cb = await Login(browser, jar2, "family-owner", LabEnv.Secret("LAB_FAMILY_OWNER_PW"));
+        Assert.Equal((HttpStatusCode.Redirect, "/admin/acesso-negado"), (cb.StatusCode, Loc(cb)));
+        Assert.Null(jar2.Session);
+    }
+
+    [LabFact]
+    public async Task Com_ProfileEnabled_usuario_comum_tem_sessao_so_para_o_proprio_perfil()
+    {
+        await using var api = f.Lab.Factory();
+        var upstream = new RecordingHandler();
+        await using var bff = NewBff(api, ProfileConfig(), () => upstream);
+        using var browser = Browser(bff);
+        var jar = new Jar();
+        var cb = await Login(browser, jar, "family-owner", LabEnv.Secret("LAB_FAMILY_OWNER_PW"), returnUrl: "/perfil");
+        Assert.Equal((HttpStatusCode.Redirect, "/perfil"), (cb.StatusCode, Loc(cb))); // volta ao Meu Perfil
+        Assert.NotNull(jar.Session);
+        var meRes = await Send(browser, HttpMethod.Get, "/bff/user", jar);
+        var me = JsonDocument.Parse(await meRes.Content.ReadAsStringAsync()).RootElement;
+        Assert.False(me.GetProperty("isAdmin").GetBoolean());
+        var csrf = me.GetProperty("csrfToken").GetString()!;
+
+        // perfil: encaminhado com o token DO SERVIDOR (o navegador nunca o vê) e só GET /api/me e PUT /api/me/cpf
+        var get = await Send(browser, HttpMethod.Get, "/api/me", jar);
+        Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        var put = await Send(browser, HttpMethod.Put, "/api/me/cpf", jar, "{\"cpf\":\"529.982.247-25\"}", Csrf(csrf));
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        Assert.Equal(2, upstream.Calls.Count);
+        Assert.Equal((HttpMethod.Get, "/api/me"), (upstream.Calls[0].Method, upstream.Calls[0].Path));
+        Assert.Equal((HttpMethod.Put, "/api/me/cpf", "{\"cpf\":\"529.982.247-25\"}"), (upstream.Calls[1].Method, upstream.Calls[1].Path, upstream.Calls[1].Body));
+        Assert.All(upstream.Calls, c => Assert.StartsWith("Bearer ey", c.Auth));
+        Assert.DoesNotContain("Bearer", jar.Header);
+
+        // CSRF obrigatório no PUT; métodos e caminhos fora da lista fechada; nada administrativo
+        var before = upstream.Calls.Count;
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Put, "/api/me/cpf", jar, "{\"cpf\":\"x\"}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Put, "/api/me/cpf", jar, "{\"cpf\":\"x\"}", Csrf("errado"))).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(browser, HttpMethod.Post, "/api/me", jar, new { }, Csrf(csrf))).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(browser, HttpMethod.Get, "/api/me/cpf", jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(browser, HttpMethod.Get, "/api/me/outra-coisa", jar)).StatusCode);
+        foreach (var admin in new[] { "/api/admin/users", "/api/admin/users/" + Guid.NewGuid(), "/api/admin/invitations", "/api/admin/audit-events" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Get, admin, jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, "/api/admin/users", jar, new { x = 1 }, r => { Csrf(csrf)(r); r.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString()); })).StatusCode);
+        Assert.Equal(before, upstream.Calls.Count); // nada disso chegou à API
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/me", new Jar())).StatusCode); // sem sessão
+    }
+
+    [LabFact]
+    public async Task Com_ProfileEnabled_o_administrador_continua_administrando_e_tambem_tem_perfil()
+    {
+        await using var api = f.Lab.Factory();
+        var upstream = new RecordingHandler();
+        await using var bff = NewBff(api, ProfileConfig(), () => upstream);
+        using var browser = Browser(bff);
+        var (jar, _) = await SignedIn(browser);
+        var me = JsonDocument.Parse(await (await Send(browser, HttpMethod.Get, "/bff/user", jar)).Content.ReadAsStringAsync()).RootElement;
+        Assert.True(me.GetProperty("isAdmin").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/admin/users", jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/me", jar)).StatusCode);
+        Assert.Equal(["/api/admin/users", "/api/me"], upstream.Calls.Select(c => c.Path).ToArray());
+    }
+
+    [LabFact]
+    public async Task Retorno_local_para_o_perfil_e_o_unico_destino_fora_da_area_administrativa()
+    {
+        Assert.Equal("/perfil", BffApp.SafeLocalPath("/perfil"));
+        foreach (var bad in new[] { "/perfil/x", "/perfil?a=1", "//perfil", "/Perfil", "https://evil.example.test/perfil", "/perfil\\x" })
+            Assert.Equal("/admin/usuarios", BffApp.SafeLocalPath(bad));
+        await Task.CompletedTask;
+    }
+
     private sealed class ThrowingHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => throw new HttpRequestException("conexão recusada");

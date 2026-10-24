@@ -138,3 +138,8 @@ GRANT SELECT ON identity.authorization_decision_source TO agw_authz;
 -- vínculos OIDC ↔ PersonId (administração): agw_api cria e remove (sem UPDATE: o par emissor+subject e a pessoa são imutáveis); agw_api_ro lista.
 GRANT SELECT, INSERT, DELETE ON identity.oidc_identity_links TO agw_api;
 GRANT SELECT ON identity.oidc_identity_links TO agw_api_ro;
+
+-- ===== T09.10.8 — perfil do usuário autenticado (CPF) =====
+-- agw_api: SELECT e INSERT em identity.user_profiles (perfil por emissor+subject; só CPF protegido). Sem UPDATE, DELETE ou TRUNCATE (e o gatilho recusa UPDATE/TRUNCATE): o CPF registrado não
+-- é alterado pela aplicação. agw_api_ro, agw_authz, agw_worker, agw_monitor, agw_invite e PUBLIC: nenhum privilégio na tabela.
+GRANT SELECT, INSERT ON identity.user_profiles TO agw_api;

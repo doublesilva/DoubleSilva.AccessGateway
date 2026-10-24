@@ -139,7 +139,7 @@ PGPASSFILE=/tmp/pgpass /bundle/efbundle --connection "Host=db.lab;Database=agw_l
 '
 docker run --rm --network "$ID" -v "$ID-sec:/s:ro" -v "$HOST_REPO/.tmp/t09.10.1/bundle:/bundle:ro" "$SDK" bash -c "$MIG" > "$OUT/migrate.log" 2>&1 \
   && ok "efbundle aplicou as migrations autenticando por PGPASSFILE (sem senha na conexão)" || bad "efbundle com PGPASSFILE: $(tail -n 3 "$OUT/migrate.log")"
-[ "$(docker exec "$ID-pg" psql -U agw_owner -d agw_lab -Atc "select count(*) from identity.__ef_migrations_history")" = 15 ] && ok "15 migrations registradas no banco descartável" || bad "contagem de migrations"
+[ "$(docker exec "$ID-pg" psql -U agw_owner -d agw_lab -Atc "select count(*) from identity.__ef_migrations_history")" = 16 ] && ok "16 migrations registradas no banco descartável" || bad "contagem de migrations"
 # pgpass no volume (mesmo formato do contrato); o cliente PostgreSQL roda em contêiner, como root, com o arquivo montado somente leitura
 docker volume create "$ID-pgp" > /dev/null; docker volume create "$ID-bk" > /dev/null
 PGGEN='{ printf "db.lab:5432:agw_lab:agw_owner:"; tr -d "\\r\\n" < /s/pg.pw | sed "s/[\\\\:]/\\\\&/g"; printf "\\n"; } > /o/pgpass; chmod 600 /o/pgpass'

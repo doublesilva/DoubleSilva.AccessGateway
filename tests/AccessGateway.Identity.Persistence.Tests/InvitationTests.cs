@@ -211,7 +211,7 @@ public class InvitationTests
         Assert.Equal(InvitationCreateOutcome.Created, (await Create(db, "migra@example.test")).Outcome);
         var snapshot = "SELECT concat((SELECT string_agg(id::text || version::text, ',' ORDER BY id) FROM identity.identities), '|', (SELECT string_agg(operation_id::text, ',' ORDER BY sequence) FROM identity.provisioning_operations), '|', (SELECT string_agg(event_id::text, ',' ORDER BY event_id) FROM identity.admin_audit_events WHERE operation <> 'CreateInvitation'))";
         var before = await db.ScalarAsync<string>(snapshot);
-        var objectsSql = "SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname NOT LIKE '%invitation%' AND c.relname NOT LIKE '%password_setup%' AND c.relname NOT LIKE '%application%' AND c.relname NOT LIKE '%oidc%' AND c.relname NOT LIKE '%authorization_decision%'";
+        var objectsSql = "SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='identity' AND c.relname NOT LIKE '%invitation%' AND c.relname NOT LIKE '%password_setup%' AND c.relname NOT LIKE '%application%' AND c.relname NOT LIKE '%oidc%' AND c.relname NOT LIKE '%user_profiles%' AND c.relname NOT LIKE '%authorization_decision%'";
         var objects = await db.ScalarAsync<string>(objectsSql);
 
         await IdentityDatabase.RevertAsync(db.DataSource, IdentityDatabase.MigrationNames().ToList().BeforeMigration("Invitations"));

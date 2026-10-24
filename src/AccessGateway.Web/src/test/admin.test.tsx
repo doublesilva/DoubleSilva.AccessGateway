@@ -6,7 +6,7 @@ import { AdminShell } from '../admin/AdminShell';
 import { App } from '../App';
 
 const CSRF = 'csrf-token-XYZ-123456789';
-const ME = { name: 'Ana Admin', username: 'ana', email: 'ana@example.test', csrfToken: CSRF, publicBaseUrl: 'https://portal.example.test' };
+const ME = { isAdmin: true, name: 'Ana Admin', username: 'ana', email: 'ana@example.test', csrfToken: CSRF, publicBaseUrl: 'https://portal.example.test' };
 const CPF = '52998224725';
 
 const user = (over: Partial<AdminUser> = {}): AdminUser => ({ personId: '11111111-1111-4111-8111-111111111111', fullName: 'Maria Souza', username: 'maria.souza', email: 'maria@example.test', phone: '+5551999990001', status: 'Pending', identityVersion: 3, ...over });
@@ -31,6 +31,8 @@ function mockAdmin(over: Partial<Record<keyof AdminApi, unknown>> = {}) {
     update: vi.fn<AdminApi['update']>(async () => ok({ user: user({ identityVersion: 4 }), changed: true })),
     setStatus: vi.fn<AdminApi['setStatus']>(async () => ok({ user: user({ status: 'Active', identityVersion: 4 }), changed: true })),
     listAudit: vi.fn<AdminApi['listAudit']>(async () => ok({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 })),
+    profile: vi.fn<AdminApi['profile']>(async () => ok({ cpfRegistered: false, cpf: null })),
+    registerCpf: vi.fn<AdminApi['registerCpf']>(async () => ok({ cpfRegistered: true, cpf: null })),
     listInvitations: vi.fn<AdminApi['listInvitations']>(async () => ok({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 })),
     createInvitation: vi.fn<AdminApi['createInvitation']>(async () => { throw new Error('não esperado'); }),
     revokeInvitation: vi.fn<AdminApi['revokeInvitation']>(async () => { throw new Error('não esperado'); }),

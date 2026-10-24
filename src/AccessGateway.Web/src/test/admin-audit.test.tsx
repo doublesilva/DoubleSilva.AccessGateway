@@ -7,7 +7,7 @@ import { EMPTY_FILTERS, validateFilters } from '../admin/AuditPage';
 import { auditOperationLabel, auditResultLabel } from '../admin/messages';
 
 const CSRF = 'csrf-token-XYZ-123456789';
-const ME = { name: 'Ana Admin', username: 'ana', email: 'ana@example.test', csrfToken: CSRF, publicBaseUrl: 'https://portal.example.test' };
+const ME = { isAdmin: true, name: 'Ana Admin', username: 'ana', email: 'ana@example.test', csrfToken: CSRF, publicBaseUrl: 'https://portal.example.test' };
 const PERSON = '11111111-1111-4111-8111-111111111111';
 
 const ev = (over: Partial<AuditEvent> = {}): AuditEvent => ({
@@ -30,6 +30,8 @@ function mockAdmin() {
     update: vi.fn<AdminApi['update']>(),
     setStatus: vi.fn<AdminApi['setStatus']>(),
     listAudit: vi.fn<AdminApi['listAudit']>(async () => ok(pageOf([ev()]))),
+    profile: vi.fn<AdminApi['profile']>(async () => ok({ cpfRegistered: false, cpf: null })),
+    registerCpf: vi.fn<AdminApi['registerCpf']>(async () => ok({ cpfRegistered: true, cpf: null })),
     listInvitations: vi.fn<AdminApi['listInvitations']>(async () => ok({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 })),
     createInvitation: vi.fn<AdminApi['createInvitation']>(),
     revokeInvitation: vi.fn<AdminApi['revokeInvitation']>(),

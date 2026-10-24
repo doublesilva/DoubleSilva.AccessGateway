@@ -23,6 +23,7 @@ namespace AccessGateway.Web.Bff
         public const string CookieScheme = "agw";
         public const string OidcScheme = "oidc";
         public const string CsrfItem = "agw.csrf";
+        public const string AdminItem = "agw.admin";
         public const string CsrfHeader = "X-CSRF-Token";
         public const string HttpClientName = "admin-api";
 
@@ -116,15 +117,17 @@ namespace AccessGateway.Web.Bff
                     }
 
                     var expires = tokenExp is { } t ? new[] { now.AddMinutes(o.SessionMaxMinutes), t.AddSeconds(-30) }.Min() : now;
-                    if (!admin || expires <= now.AddSeconds(30))
+                    if ((!admin && !o.ProfileEnabled) || expires <= now.AddSeconds(30))
                     {
-                        // sem gateway-admin (ou token já vencendo): nenhuma sessão é criada; o React mostra "acesso negado"
+                        // sem gateway-admin (ou token já vencendo): nenhuma sessão é criada; o React mostra "acesso negado".
+                        // Com o Meu Perfil ligado, quem não é administrador também recebe sessão, restrita ao próprio perfil (as rotas administrativas conferem AdminItem).
                         ctx.HandleResponse();
-                        ctx.Response.Redirect(admin ? "/admin/login-falhou" : "/admin/acesso-negado");
+                        ctx.Response.Redirect(admin || o.ProfileEnabled ? "/admin/login-falhou" : "/admin/acesso-negado");
                         return Task.CompletedTask;
                     }
 
-                    ctx.Properties!.ExpiresUtc = expires;
+                    ctx.Properties!.Items[AdminItem] = admin ? "1" : "0";
+                    ctx.Properties.ExpiresUtc = expires;
                     ctx.Properties.IsPersistent = false;
                     ctx.Properties.Items[CsrfItem] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
                     ctx.Properties.StoreTokens(ctx.Properties.GetTokens().Where(x => x.Name == "access_token")); // só o necessário ao encaminhamento: sem id_token nem refresh_token
@@ -157,6 +160,7 @@ namespace AccessGateway.Web.Bff
                 return Results.Json(new
                 {
                     authenticated = true,
+                    isAdmin = auth.Properties!.Items.TryGetValue(AdminItem, out var adm) ? adm == "1" : true, // sessões antigas (só administradores existiam)
                     name = Claim("name") ?? Claim("preferred_username") ?? Claim("email"),
                     username = Claim("preferred_username"),
                     email = Claim("email"),
@@ -178,6 +182,15 @@ namespace AccessGateway.Web.Bff
             // Encaminhamento autenticado por LISTA FECHADA de rota+método (não é um proxy de /api/admin/*); o token vem da sessão, nunca do navegador.
             //   usuários (T09.8.1): /api/admin/users[/**] — GET, POST, PUT
             //   convites (T09.8.2): GET|POST /api/admin/invitations e POST /api/admin/invitations/{guid}/revoke
+            //   perfil (T09.10.8), só com Bff:ProfileEnabled: GET /api/me e PUT /api/me/cpf para QUALQUER sessão (a API decide os atributos pelo cliente do token)
+            if (options.ProfileEnabled)
+            {
+                app.Map("/api/me", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
+                    await Forward(http, clients, lf, adminOnly: false, "GET"));
+                app.Map("/api/me/cpf", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
+                    await Forward(http, clients, lf, adminOnly: false, "PUT"));
+            }
+
             app.Map("/api/admin/users/{**rest}", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
                 await Forward(http, clients, lf, "GET", "POST", "PUT"));
             app.Map("/api/admin/users", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
@@ -211,6 +224,7 @@ namespace AccessGateway.Web.Bff
         public static string SafeLocalPath(string? returnUrl)
         {
             const string fallback = "/admin/usuarios";
+            if (returnUrl == "/perfil") return returnUrl; // Meu Perfil (T09.10.8): o único destino local fora de /admin
             if (string.IsNullOrEmpty(returnUrl) || returnUrl.Length > 200 || returnUrl[0] != '/' || returnUrl.StartsWith("//", StringComparison.Ordinal) || returnUrl.Contains('\\') || returnUrl.Any(char.IsControl)) return fallback;
             return returnUrl.StartsWith("/admin", StringComparison.Ordinal) ? returnUrl : fallback;
         }
@@ -241,10 +255,14 @@ namespace AccessGateway.Web.Bff
 
         private static readonly string[] ForwardedResponseHeaders = ["Content-Type", "Retry-After", "X-Correlation-Id", "Idempotent-Replayed", "Location"];
 
-        private static async Task<IResult> Forward(HttpContext http, IHttpClientFactory clients, ILoggerFactory lf, params string[] allowedMethods)
+        private static Task<IResult> Forward(HttpContext http, IHttpClientFactory clients, ILoggerFactory lf, params string[] allowedMethods)
+            => Forward(http, clients, lf, adminOnly: true, allowedMethods);
+
+        private static async Task<IResult> Forward(HttpContext http, IHttpClientFactory clients, ILoggerFactory lf, bool adminOnly, params string[] allowedMethods)
         {
             var auth = await http.AuthenticateAsync(CookieScheme);
             if (!auth.Succeeded) return Problem(401, "unauthenticated", "Sessão ausente ou expirada.");
+            if (adminOnly && auth.Properties!.Items.TryGetValue(AdminItem, out var isAdmin) && isAdmin != "1") return Problem(403, "forbidden", "Sem autorização administrativa."); // sessão de perfil não administra
             if (!allowedMethods.Contains(http.Request.Method, StringComparer.Ordinal)) return Problem(405, "method-not-allowed", "Método não permitido.");
             var unsafeMethod = !(HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method));
             if (unsafeMethod && !CsrfValid(http, auth)) return Problem(403, "csrf-failed", "Requisição recusada.");

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # T09.10.5 — Laboratório da configuração operacional da API e do BFF (deploy/server/prepare-app-config.sh + templates + compose + Caddy + Authelia).
-# Tudo DESCARTÁVEL e fictício (nomes únicos): PostgreSQL provisionado como em produção -> 15 migrations + identity-roles.sql pelo dono -> configuração preparada pelo
+# Tudo DESCARTÁVEL e fictício (nomes únicos): PostgreSQL provisionado como em produção -> 16 migrations + identity-roles.sql pelo dono -> configuração preparada pelo
 # script real -> API e BFF iniciados pelo compose REAL (read-only, cap_drop, usuário não root) contra o banco do laboratório. Não acessa o Home Server nem o Saldo360.
 set -Eeuo pipefail
 export MSYS_NO_PATHCONV=1
@@ -39,7 +39,7 @@ fi
 PGD="$OUT/pgp"; mkdir -p "$PGD"
 { printf 'accessgateway-postgres:5432:accessgateway:agw_owner:'; tr -d '\r\n' < "$ETC/deploy/db-owner.pw" | sed 's/[\\:]/\\&/g'; printf '\n'; } > "$PGD/pgpass"
 docker run --rm --network "$ID-net" -e PGPASSFILE=/pg/pgpass -v "$HOST_REPO/$PGD:/pg:ro" -v "$HOST_REPO/.tmp/t09.10.1/bundle:/bundle:ro" mcr.microsoft.com/dotnet/sdk:10.0 /bundle/efbundle --connection "Host=accessgateway-postgres;Port=5432;Database=accessgateway;Username=agw_owner" > "$OUT/migrate.log" 2>&1 \
-  && ok "15 migrations aplicadas pelo dono (efbundle real)" || bad "migrations: $(tail -n 3 "$OUT/migrate.log")"
+  && ok "16 migrations aplicadas pelo dono (efbundle real)" || bad "migrations: $(tail -n 3 "$OUT/migrate.log")"
 cat "$PGD/pgpass" | docker run --rm -i --network "$ID-net" --user 0 -v "$HOST_REPO/scripts/sql:/sql:ro" --entrypoint sh "$AGW_PG_IMAGE" -c 'cat > /tmp/pgpass; chmod 600 /tmp/pgpass; PGPASSFILE=/tmp/pgpass exec psql "$@"' sh -h accessgateway-postgres -U agw_owner -d accessgateway -X -v ON_ERROR_STOP=1 -q -f /sql/identity-roles.sql > "$OUT/roles.log" 2>&1 \
   && ok "identity-roles.sql aplicado depois das migrations" || bad "identity-roles.sql: $(tail -n 3 "$OUT/roles.log")"
 
