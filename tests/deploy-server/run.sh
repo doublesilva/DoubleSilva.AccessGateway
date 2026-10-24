@@ -30,6 +30,12 @@ cat > /usr/bin/docker <<"EOS"
 case "$*" in
   *"config --quiet"*) exit 0 ;;
   "network inspect"*) exit 0 ;;
+  "ps -a"*) [ -z "${STUB_PS:-}" ] || printf "%b
+" "$STUB_PS"; exit 0 ;;
+  "port "*bff*) [ -z "${STUB_PORT_BFF:-}" ] || printf "%b
+" "$STUB_PORT_BFF"; exit 0 ;;
+  "port "*) [ -z "${STUB_PORT:-}" ] || printf "%b
+" "$STUB_PORT"; exit 0 ;;
   *"config --services"*) printf "%s
 " $STUB_SERVICES; exit 0 ;;
 esac
@@ -60,7 +66,12 @@ cat > /usr/bin/curl <<"EOS"
 case "$*" in *write-out*) printf "%s" "$STUB_HTTP"; exit 0 ;; esac
 [ "$STUB_HTTP" = 200 ] || exit 22
 EOS
-chmod 755 /usr/bin/docker /usr/bin/curl
+cat > /usr/bin/ss <<"EOS"
+#!/bin/bash
+[ -z "${STUB_SS:-}" ] || printf "%b
+" "$STUB_SS"
+EOS
+chmod 755 /usr/bin/docker /usr/bin/curl /usr/bin/ss
 setpriv --reuid=1000 --regid=1000 --clear-groups bash /repo/tests/deploy-server/inner.sh
 '
 git show 9da4a9f:deploy/server/deploy-accessgateway > "$OUT/contrato-9da4a9f" 2> /dev/null || : > "$OUT/contrato-9da4a9f"   # contrato do primeiro Deploy (falhou em /run noexec)

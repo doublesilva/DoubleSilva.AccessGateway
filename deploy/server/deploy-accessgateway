@@ -248,6 +248,36 @@ apply() {
   echo "deploy OK ${sha:0:12} (alvo: $target); worker permanece desabilitado"
 }
 
+# Instalação inicial × atualização (T09.10.7): os contêineres e as portas 5700/5800 que JÁ pertencem ao projeto compose "accessgateway-app" (serviços api/bff, publicados só em 127.0.0.1)
+# são a instalação legítima e não bloqueiam a atualização. Continuam reprovados: processo externo na porta, contêiner de outro projeto, serviço fora da lista (worker), porta
+# publicada fora de 127.0.0.1 ou contêiner que não publica a porta esperada.
+diagnose_installation() {
+  local line name project service state p svc c listeners mapped bad_l l
+  local -A by_service=() state_of=()
+  while IFS='|' read -r name project service state; do
+    [ -n "$name" ] || continue
+    case "$name$service" in *accessgateway-api* | *accessgateway-bff* | *worker*) ;; *) continue ;; esac
+    if [ "$project" != accessgateway-app ]; then d_bad "contêiner $name pertence a outro projeto compose (${project:-sem projeto}), não a accessgateway-app"; continue; fi
+    case " ${ALLOWED_SERVICES[*]} " in
+      *" $service "*) by_service[$service]=$name; state_of[$service]=$state ;;
+      *) d_bad "contêiner $name é de um serviço não permitido ($service): o worker deve permanecer inexistente" ;;
+    esac
+  done < <(docker ps -a --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.State}}' 2> /dev/null || true)
+  if [ "${#by_service[@]}" = 0 ]; then d_ok "instalação inicial: nenhum contêiner da API/BFF/worker existe"; else
+    for service in "${!by_service[@]}"; do d_ok "atualização: ${by_service[$service]} (serviço $service, ${state_of[$service]}) pertence ao projeto accessgateway-app"; done
+  fi
+  for p in "5700:accessgateway-api" "5800:accessgateway-bff"; do
+    line=${p%%:*}; svc=${p#*:}; c=${by_service[$svc]:-}
+    listeners=$(ss -ltnH 2> /dev/null | awk '{print $4}' | grep -E "[:.]$line\$" || true)
+    if [ -z "$listeners" ]; then d_ok "porta $line livre"; continue; fi
+    mapped=$([ -n "$c" ] && [ "${state_of[$svc]:-}" = running ] && docker port "$c" 8080/tcp 2> /dev/null || true)
+    bad_l=0; for l in $listeners; do [ "$l" = "127.0.0.1:$line" ] || bad_l=1; done
+    if [ -n "$mapped" ] && [ "$mapped" = "127.0.0.1:$line" ] && [ "$bad_l" = 0 ]; then d_ok "porta $line ocupada pelo contêiner legítimo $c (127.0.0.1:$line -> 8080)"
+    elif [ -n "$c" ] && [ -n "$mapped" ]; then d_bad "porta $line: $c publica '$(printf '%s' "$mapped" | tr '\n' ' ')' e há escuta em '$(printf '%s' "$listeners" | tr '\n' ' ')' (esperado somente 127.0.0.1:$line)"
+    else d_bad "porta $line já em uso por processo que não é o contêiner $svc do projeto accessgateway-app (${listeners//$'\n'/ })"; fi
+  done
+}
+
 # Diagnóstico SOMENTE LEITURA do ambiente (T09.10.6): não precisa de release, não escreve nada, não inicia serviços, não aplica migrations.
 # Imprime [ OK ]/[FALHA] por verificação e sai com código diferente de zero se alguma falhar.
 diagnose() {
@@ -295,8 +325,7 @@ sys.exit(0 if r.status==200 and json.loads(r.read()).get("issuer")==sys.argv[2] 
   if [[ "$issuer" =~ ^https://[a-z0-9.-]+$ ]] && docker run --rm --network accessgateway_app --read-only --cap-drop ALL --memory 64m -v "$APP_ETC/tls/gateway-ca.pem:/ca.pem:ro" "${PYTHON_IMAGE:-python:3-slim}" python -c "$probe" "${issuer#https://}" "$issuer" > /dev/null 2>&1; then
     d_ok "contêiner temporário em accessgateway_app alcança $issuer (DNS, TCP 443, cadeia e nome TLS com a CA da aplicação, emissor OIDC confere)"
   else d_bad "contêiner em accessgateway_app NÃO alcança/valida $issuer (firewall: pre-deploy/firewall.sh)"; fi
-  for f in 5700 5800; do ss -ltnH 2> /dev/null | awk '{print $4}' | grep -qE "[:.]$f$" && d_bad "porta $f já em uso" || d_ok "porta $f livre"; done
-  [ "$(docker ps -a --format '{{.Names}}' | grep -cE 'accessgateway-(api|bff)|worker' || true)" = 0 ] && d_ok "API, BFF e worker não existem/não estão em execução" || d_bad "serviço de aplicação presente"
+  diagnose_installation
   [ "$fails" = 0 ] && echo "diagnóstico OK: ambiente pronto para o preflight com release" || { echo "diagnóstico: $fails FALHA(S)"; return 1; }
 }
 
