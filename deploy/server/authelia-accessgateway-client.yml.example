@@ -40,6 +40,7 @@ identity_providers:
         claims_policy: 'accessgateway'
         audience:
           - 'accessgateway-admin-api'
+          - 'accessgateway-profile' # T09.10.8: GET /api/me (Meu Perfil) com o mesmo token do portal
         requested_audience_mode: 'implicit'
         access_token_signed_response_alg: 'RS256'
         id_token_signed_response_alg: 'RS256'

@@ -142,7 +142,7 @@ identity_providers:
         response_modes: ['query']
         token_endpoint_auth_method: 'client_secret_post'
         claims_policy: 'groups-in-access-token'
-        audience: ['accessgateway-admin-api']
+        audience: ['accessgateway-admin-api', 'accessgateway-profile']
         requested_audience_mode: 'implicit'
         access_token_signed_response_alg: 'RS256'
         id_token_signed_response_alg: 'RS256'

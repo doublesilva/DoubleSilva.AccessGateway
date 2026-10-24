@@ -325,6 +325,9 @@ internal sealed class ApiLab : IAsyncDisposable
         ["AdminApi:Profile:Clients:1:ClientId"] = LabEnv.ProfileCpfClient,
         ["AdminApi:Profile:Clients:1:Attributes:0"] = "cpf",
         ["AdminApi:Profile:Clients:2:ClientId"] = LabEnv.ProfileBasicClient,
+        ["AdminApi:Profile:Clients:3:ClientId"] = "gateway-admin-bff", // o portal real (BFF): token do Authelia com as duas audiences
+        ["AdminApi:Profile:Clients:3:Attributes:0"] = "cpf",
+        ["AdminApi:Profile:Clients:3:Attributes:1"] = "cpf:write",
         ["AdminApi:RateLimiting:AcceptPermitLimit"] = "100000", // os testes funcionais não são limitados
         ["AdminApi:RateLimiting:AcceptGlobalPermitLimit"] = "100000",
         ["AdminApi:Cpf:EncryptionKeysDirectory"] = Path.Combine(_dir, "cpf"),

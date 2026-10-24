@@ -103,7 +103,7 @@ docker run --rm -v "$RID-dumps:/var/backups/accessgateway-db" --entrypoint sh "$
 echo "== Authelia: causa dos clientes 'rejeitados' e da divergência de saldo360"
 . deploy/server/pre-deploy/lib.sh
 git show 06a4efd~1:authelia/configuration.ldap.yml > "$OUT/instalado.yml" 2> /dev/null || git show HEAD:authelia/configuration.ldap.yml > "$OUT/instalado.yml"
-cp authelia/configuration.ldap.yml "$OUT/novo.yml"
+git show 06a4efd:authelia/configuration.ldap.yml > "$OUT/novo.yml" # a versão da T09.10.6 (a T09.10.8 altera deliberadamente os blocos do saldo360 e do BFF, com roteiro próprio)
 ok_blocks=1; for cl in homeautomation-panel homeautomation-outhome jarvis-home saldo360; do [ "$(client_block_hash "$OUT/instalado.yml" "$cl")" = "$(client_block_hash "$OUT/novo.yml" "$cl")" ] || ok_blocks=0; done
 [ "$ok_blocks" = 1 ] && echo "[PASS] os 4 clientes existentes (inclusive saldo360, o último do arquivo) têm bloco idêntico entre o instalado e o novo" || { echo "[FAIL] bloco divergente"; res=1; }
 [ "$(client_block_hash "$OUT/novo.yml" gateway-admin-bff)" != "$(client_block_hash "$OUT/instalado.yml" gateway-admin-bff)" ] && echo "[PASS] o cliente novo só existe no arquivo novo" || { echo "[FAIL] cliente novo"; res=1; }
@@ -118,5 +118,7 @@ bad_state=0; for st in $(grep -o 'state=[A-Za-z0-9]*' deploy/server/pre-deploy/a
 git diff --quiet HEAD -- authelia 2> /dev/null || true
 echo "== modos dos roteiros: finish é terminal; --check/--verify/--baseline nunca executam operações de outro modo (contêiner root descartável, stubs)"
 docker run --rm -v "$HOST_REPO:/repo:ro" --entrypoint bash mcr.microsoft.com/dotnet/sdk:10.0 /repo/tests/pre-deploy/modes-inner.sh > "$OUT/modes.log" 2>&1 && echo "[PASS] modos dos roteiros: $(grep -c '^\[PASS\]' "$OUT/modes.log") verificações aprovadas ($(tail -n 1 "$OUT/modes.log"))" || { echo "[FAIL] modos dos roteiros"; grep -E '^\[FAIL\]' "$OUT/modes.log"; tail -n 5 "$OUT/modes.log"; res=1; }
+echo "== ativação do perfil (T09.10.8): activate-profile.sh --check/--apply/--rollback e reversão automática (contêiner root descartável, stubs)"
+docker run --rm -v "$HOST_REPO:/repo:ro" --entrypoint bash mcr.microsoft.com/dotnet/sdk:10.0 -c 'git config --global --add safe.directory /repo && bash /repo/tests/pre-deploy/profile-inner.sh' > "$OUT/profile.log" 2>&1 && echo "[PASS] ativação do perfil: $(grep -c '^\[PASS\]' "$OUT/profile.log") verificações aprovadas ($(tail -n 1 "$OUT/profile.log"))" || { echo "[FAIL] ativação do perfil"; grep -E '^[FAIL]' "$OUT/profile.log"; tail -n 5 "$OUT/profile.log"; res=1; }
 echo "RESULTADO correções: $([ "${res:-0}" = 0 ] && echo OK || echo FALHAS)"
 exit "${res:-0}"

@@ -19,6 +19,25 @@ ALLOWED = {
 GREEN_ONLY = {
     "          - 'https://saldo360.home.doublesilva.com/signin-oidc'",   # Saldo360 em produção
 }
+# T09.10.8: audience do perfil compartilhado e access token JWT do cliente saldo360 (a Blue não tem). Removido como SEQUÊNCIA exata (nunca linha a linha: outros clientes
+# usam as mesmas chaves com outros valores).
+SALDO360_PROFILE = [
+    "        audience:",
+    "          - 'accessgateway-profile'",
+    "        requested_audience_mode: 'implicit'",
+    "        access_token_signed_response_alg: 'RS256'",
+]
+
+
+def drop_saldo360_profile(green):
+    out, i = [], 0
+    while i < len(green):
+        if green[i : i + len(SALDO360_PROFILE)] == SALDO360_PROFILE:
+            i += len(SALDO360_PROFILE)
+            continue
+        out.append(green[i])
+        i += 1
+    return out
 SECRET = re.compile(r"^(\s*client_secret:).*$")
 
 
@@ -52,6 +71,7 @@ def drop_accessgateway(green):
 def main():
     blue = normalize(sys.argv[1], ALLOWED)       # Blue com os caminhos já trocados pelos da Green
     green = [l for l in normalize(sys.argv[2], {}) if l not in GREEN_ONLY]
+    green = drop_saldo360_profile(green)
     green = drop_accessgateway(green)
     delta = list(difflib.unified_diff(blue, green, "blue", "green", lineterm="", n=1))
     if delta:

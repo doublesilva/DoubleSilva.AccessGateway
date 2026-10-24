@@ -564,6 +564,36 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
     }
 
     [LabFact]
+    public async Task Com_token_REAL_do_Authelia_o_portal_cadastra_e_le_o_cpf_pela_API_e_cada_usuario_ve_so_o_seu()
+    {
+        // o BFF encaminha o access token que o Authelia emitiu para o cliente gateway-admin-bff (audiences administrativa e de perfil, com client_id): nada forjado
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api, ProfileConfig());
+        using var browser = Browser(bff);
+        var cpf = AdminApiCreateTests.Cpf();
+
+        var jar = new Jar();
+        Assert.Equal(HttpStatusCode.Redirect, (await Login(browser, jar, "family-owner", LabEnv.Secret("LAB_FAMILY_OWNER_PW"), returnUrl: "/perfil")).StatusCode);
+        var csrf = JsonDocument.Parse(await (await Send(browser, HttpMethod.Get, "/bff/user", jar)).Content.ReadAsStringAsync()).RootElement.GetProperty("csrfToken").GetString()!;
+        var before = await Send(browser, HttpMethod.Get, "/api/me", jar);
+        Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+        Assert.False(JsonDocument.Parse(await before.Content.ReadAsStringAsync()).RootElement.GetProperty("cpfRegistered").GetBoolean());
+        var put = await Send(browser, HttpMethod.Put, "/api/me/cpf", jar, new { cpf }, Csrf(csrf));
+        Assert.Equal(HttpStatusCode.Created, put.StatusCode);
+        var after = JsonDocument.Parse(await (await Send(browser, HttpMethod.Get, "/api/me", jar)).Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal(cpf, after.GetProperty("cpf").GetString());
+        Assert.Equal(LabEnv.Issuer, after.GetProperty("issuer").GetString());
+
+        var admin = new Jar(); // outra pessoa (administrador): perfil próprio, vazio; e continua administrando
+        Assert.Equal(HttpStatusCode.Redirect, (await Login(browser, admin, "gateway-admin", LabEnv.Secret("LAB_GATEWAY_ADMIN_PW"), returnUrl: "/perfil")).StatusCode);
+        var other = JsonDocument.Parse(await (await Send(browser, HttpMethod.Get, "/api/me", admin)).Content.ReadAsStringAsync()).RootElement;
+        Assert.False(other.GetProperty("cpfRegistered").GetBoolean());
+        Assert.False(other.TryGetProperty("cpf", out _));
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/admin/users", admin)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Get, "/api/admin/users", jar)).StatusCode); // usuário comum não administra (nem chega à API)
+    }
+
+    [LabFact]
     public async Task Retorno_local_para_o_perfil_e_o_unico_destino_fora_da_area_administrativa()
     {
         Assert.Equal("/perfil", BffApp.SafeLocalPath("/perfil"));
