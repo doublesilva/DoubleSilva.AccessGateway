@@ -25,30 +25,52 @@ export function loginUrl(returnTo: string): string {
   return `/bff/login?returnUrl=${encodeURIComponent(returnTo.startsWith('/admin') ? returnTo : '/admin/usuarios')}`;
 }
 
+/** Identidade ESTÁVEL (nível de módulo): um valor padrão inline mudaria a cada renderização e, sendo dependência de `start`, reiniciaria a consulta de sessão sem parar. */
+function defaultGoToLogin(url: string) {
+  window.location.assign(url);
+}
+
 type Boot = { state: 'loading' } | { state: 'ready'; session: Session } | { state: 'redirecting' } | { state: 'error' };
 
 /**
  * Área administrativa protegida. A sessão é um cookie HttpOnly do BFF: aqui só se pergunta "quem sou eu?" (/bff/user) e se guarda o token CSRF EM MEMÓRIA.
  * Sem sessão ⇒ o navegador é levado ao login do Authelia pelo BFF. A autorização real continua sendo da API: esta tela é só conveniência.
  */
-export function AdminShell({ api, goToLogin = (url: string) => window.location.assign(url) }: { api: AdminApi; goToLogin?: (url: string) => void }) {
+export function AdminShell({ api, goToLogin = defaultGoToLogin }: { api: AdminApi; goToLogin?: (url: string) => void }) {
   const path = usePath();
   const [boot, setBoot] = useState<Boot>({ state: 'loading' });
   const [menuOpen, setMenuOpen] = useState(false);
-  const attempt = useRef(0);
+  // A navegação até o login é lida por ref: trocar o callback NUNCA reinicia a consulta de sessão (só `api` e a ação explícita de tentar novamente).
+  const goRef = useRef(goToLogin);
+  goRef.current = goToLogin;
+  const alive = useRef(true);
+  const inflight = useRef(false);
 
+  useEffect(() => {
+    alive.current = true; // StrictMode simula desmontar/montar: a consulta em andamento continua valendo para a montagem seguinte
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  /** Uma única consulta de /bff/user por vez. 401 = não autenticado (leva ao login UMA vez, sem repetir); falha de rede/5xx = erro controlado, nova consulta só pelo botão. */
   const start = useCallback(() => {
-    const n = ++attempt.current;
-    setBoot({ state: 'loading' });
-    void api.session().then((r) => {
-      if (n !== attempt.current) return;
-      if (r.ok) setBoot({ state: 'ready', session: r.data });
-      else if (r.error.kind === 'unauthenticated') {
-        setBoot({ state: 'redirecting' });
-        goToLogin(loginUrl(window.location.pathname));
-      } else setBoot({ state: 'error' });
-    });
-  }, [api, goToLogin]);
+    if (inflight.current) return;
+    inflight.current = true;
+    setBoot((b) => (b.state === 'loading' ? b : { state: 'loading' }));
+    void api
+      .session()
+      .catch((): Awaited<ReturnType<AdminApi['session']>> => ({ ok: false, error: { kind: 'network' } }))
+      .then((r) => {
+        inflight.current = false;
+        if (!alive.current) return;
+        if (r.ok) setBoot({ state: 'ready', session: r.data });
+        else if (r.error.kind === 'unauthenticated') {
+          setBoot({ state: 'redirecting' });
+          goRef.current(loginUrl(window.location.pathname));
+        } else setBoot({ state: 'error' });
+      });
+  }, [api]);
 
   const publicPage = path === '/admin/acesso-negado' || path === '/admin/login-falhou';
   useEffect(() => {
