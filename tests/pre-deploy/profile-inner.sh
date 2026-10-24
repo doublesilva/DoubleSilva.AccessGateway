@@ -7,7 +7,7 @@ ok() { printf '[PASS] %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '[FAIL] %s\n' "$1"; FAIL=$((FAIL + 1)); }
 CALLS=/tmp/calls.log; export CALLS
 W=/tmp/agw; rm -rf "$W" /tmp/pkg /tmp/st; mkdir -p "$W/srv/app/authelia" "$W/srv/app/scripts" "$W/srv/secrets/authelia" "$W/etc" "$W/state" "$W/deploy" /tmp/pkg /tmp/st /etc/accessgateway/ca
-cd /repo
+cd /repo || exit 1
 git show 99fd9dc:authelia/configuration.ldap.yml | tr -d '\r' > "$W/srv/app/authelia/configuration.ldap.yml"
 git show 99fd9dc:authelia/configuration.yml | tr -d '\r' > "$W/srv/app/authelia/configuration.yml"
 cp /repo/deploy/server/pre-deploy/activate-profile.sh /repo/deploy/server/pre-deploy/lib.sh /tmp/pkg/
