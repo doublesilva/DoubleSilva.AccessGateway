@@ -49,3 +49,6 @@ coverage/
 ## Others
 .DS_Store
 Thumbs.db
+
+# Artefatos locais de transferência (git archive > *.tar)
+/*.tar
