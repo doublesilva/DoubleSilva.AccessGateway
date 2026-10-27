@@ -186,7 +186,7 @@ namespace AccessGateway.Web.Bff
             if (options.ProfileEnabled)
             {
                 app.Map("/api/me", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
-                    await Forward(http, clients, lf, adminOnly: false, "GET"));
+                    await ForwardProfile(http, clients, lf));
                 app.Map("/api/me/cpf", async (HttpContext http, IHttpClientFactory clients, ILoggerFactory lf) =>
                     await Forward(http, clients, lf, adminOnly: false, "PUT"));
             }
@@ -255,6 +255,25 @@ namespace AccessGateway.Web.Bff
 
         private static readonly string[] ForwardedResponseHeaders = ["Content-Type", "Retry-After", "X-Correlation-Id", "Idempotent-Replayed", "Location"];
 
+        // Somente a leitura do próprio perfil admite Bearer sem cookie. O BFF é transporte, não outro
+        // validador JWT: a política Profile da API continua validando assinatura, emissor, audience,
+        // validade, sujeito e concessão do cliente. Nunca aproveitar a sessão diante de Bearer inválido.
+        private static Task<IResult> ForwardProfile(HttpContext http, IHttpClientFactory clients, ILoggerFactory lf)
+        {
+            http.Response.Headers.Vary = "Authorization, Cookie";
+            if (!http.Request.Headers.ContainsKey("Authorization")) return Forward(http, clients, lf, adminOnly: false, "GET");
+            if (!HttpMethods.IsGet(http.Request.Method)) return Task.FromResult(Problem(405, "method-not-allowed", "Método não permitido."));
+            if (http.Request.QueryString.HasValue) return Task.FromResult(Problem(400, "invalid-query", "Este recurso não aceita parâmetros."));
+            var headers = http.Request.Headers.Authorization;
+            if (headers.Count != 1 || headers[0] is not { Length: > 0 and <= 16400 } header
+                || !System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(header, out var authorization)
+                || !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase)
+                || authorization.Parameter is not { Length: > 0 and <= 16384 } access
+                || access.Any(c => char.IsWhiteSpace(c) || c == ','))
+                return Task.FromResult(Problem(401, "unauthenticated", "Autenticação necessária."));
+            return ForwardAuthenticated(http, clients, lf, access, unsafeMethod: false, cookieSession: false);
+        }
+
         private static Task<IResult> Forward(HttpContext http, IHttpClientFactory clients, ILoggerFactory lf, params string[] allowedMethods)
             => Forward(http, clients, lf, adminOnly: true, allowedMethods);
 
@@ -269,6 +288,11 @@ namespace AccessGateway.Web.Bff
             var access = auth.Properties!.GetTokenValue("access_token");
             if (access is null) { await http.SignOutAsync(CookieScheme); return Problem(401, "unauthenticated", "Sessão ausente ou expirada."); }
 
+            return await ForwardAuthenticated(http, clients, lf, access, unsafeMethod, cookieSession: true);
+        }
+
+        private static async Task<IResult> ForwardAuthenticated(HttpContext http, IHttpClientFactory clients, ILoggerFactory lf, string access, bool unsafeMethod, bool cookieSession)
+        {
             using var request = new HttpRequestMessage(new HttpMethod(http.Request.Method), http.Request.Path.Value + http.Request.QueryString.Value);
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", access);
             request.Headers.Accept.ParseAdd("application/json");
@@ -309,9 +333,11 @@ namespace AccessGateway.Web.Bff
 
             using (response)
             {
+                if (!cookieSession)
+                    lf.CreateLogger("Bff.Profile").LogInformation("profile-forward stage={Stage} status={Status}", "ApiResponse", (int)response.StatusCode);
                 if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
                 {
-                    await http.SignOutAsync(CookieScheme); // o token não vale mais para a API: a sessão acaba e o React volta ao login
+                    if (cookieSession) await http.SignOutAsync(CookieScheme); // Bearer rejeitado não apaga uma sessão de navegador independente
                     return Problem(401, "unauthenticated", "Sessão ausente ou expirada.");
                 }
 

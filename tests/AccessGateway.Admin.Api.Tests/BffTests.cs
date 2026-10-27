@@ -467,14 +467,165 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
 
     // ---------- Meu Perfil (T09.10.8) ----------
 
+    private static string ProfileToken(string subject, string client = LabEnv.ProfileCpfClient, Action<Microsoft.IdentityModel.Tokens.SecurityTokenDescriptor>? tweak = null, string typ = "at+jwt")
+        => Forge.Token(d =>
+        {
+            d.Audience = LabEnv.ProfileAudience;
+            d.Claims["sub"] = subject;
+            d.Claims["client_id"] = client;
+            d.Claims.Remove("groups");
+            tweak?.Invoke(d);
+        }, typ: typ);
+
+    [LabFact]
+    public async Task Bearer_de_integracao_consulta_so_o_proprio_cpf_sem_cookie_e_sem_expor_a_API_administrativa()
+    {
+        await using var api = f.Lab.Factory();
+        using var direct = api.CreateClient();
+        var subject = "bff-bearer-" + Guid.NewGuid().ToString("N");
+        var cpf = AdminApiCreateTests.Cpf();
+        using var register = Http.Req(HttpMethod.Put, "/api/me/cpf", ProfileToken(subject, LabEnv.ProfilePortalClient));
+        register.Content = new StringContent(JsonSerializer.Serialize(new { cpf }), Encoding.UTF8, "application/json");
+        Assert.Equal(HttpStatusCode.Created, (await direct.SendAsync(register)).StatusCode);
+
+        await using var bff = NewBff(api, ProfileConfig());
+        using var integration = Browser(bff);
+        var token = ProfileToken(subject);
+        var read = await Send(integration, HttpMethod.Get, "/api/me", tweak: r =>
+        {
+            r.Headers.Authorization = new("Bearer", token);
+            r.Headers.Add("X-Forwarded-User", "another-user");
+            r.Headers.Add("Remote-User", "another-user");
+        });
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        var json = JsonDocument.Parse(await read.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal(subject, json.GetProperty("subject").GetString());
+        Assert.Equal(LabEnv.Issuer, json.GetProperty("issuer").GetString());
+        Assert.True(json.GetProperty("cpfRegistered").GetBoolean());
+        Assert.Equal(cpf, json.GetProperty("cpf").GetString()); // resposta servidor-servidor, não a resposta /api/me do Saldo360 ao navegador
+        Assert.Contains("no-store", read.Headers.CacheControl!.ToString());
+        Assert.Contains("Authorization", read.Headers.Vary);
+        Assert.False(read.Headers.Contains("Set-Cookie"));
+        Assert.Equal(0, bff.Services.GetRequiredService<MemorySessionStore>().Count);
+
+        var other = await Send(integration, HttpMethod.Get, "/api/me", tweak: r => r.Headers.Authorization = new("Bearer", ProfileToken("other-" + subject)));
+        var otherJson = JsonDocument.Parse(await other.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal(HttpStatusCode.OK, other.StatusCode);
+        Assert.False(otherJson.GetProperty("cpfRegistered").GetBoolean());
+        Assert.False(otherJson.TryGetProperty("cpf", out _));
+        foreach (var path in new[] { "/api/me?subject=" + subject, "/api/me?personId=" + Guid.NewGuid() })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Send(integration, HttpMethod.Get, path, tweak: r => r.Headers.Authorization = new("Bearer", token))).StatusCode);
+        foreach (var path in new[] { "/api/admin/users", "/api/admin/invitations", "/api/admin/audit-events" })
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Send(integration, HttpMethod.Get, path, tweak: r => r.Headers.Authorization = new("Bearer", token))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(integration, HttpMethod.Put, "/api/me/cpf", body: new { cpf }, tweak: r => r.Headers.Authorization = new("Bearer", token))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(integration, HttpMethod.Get, "/api/me/another-user", tweak: r => r.Headers.Authorization = new("Bearer", token))).StatusCode);
+        var logs = string.Join('\n', bff.Logs.Lines.Concat(api.Logs.Lines));
+        foreach (var secret in new[] { cpf, token, subject, "another-user" }) Assert.DoesNotContain(secret, logs);
+        Assert.Contains("profile-forward stage=ApiResponse status=200", logs);
+    }
+
+    [LabFact]
+    public async Task Bearer_invalido_e_recusado_pela_API_sem_fallback_para_o_cookie_valido()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api, ProfileConfig());
+        using var browser = Browser(bff);
+        var (jar, _) = await SignedIn(browser);
+        var subject = "rejected-" + Guid.NewGuid().ToString("N");
+        var invalid = new (string Token, HttpStatusCode Status)[]
+        {
+            (ProfileToken(subject, tweak: d => d.Audience = LabEnv.Audience), HttpStatusCode.Unauthorized),
+            (ProfileToken(subject, tweak: d => d.Issuer = "https://untrusted.example.test"), HttpStatusCode.Unauthorized),
+            (ProfileToken(subject, tweak: d => { d.IssuedAt = DateTime.UtcNow.AddHours(-2); d.NotBefore = d.IssuedAt; d.Expires = DateTime.UtcNow.AddHours(-1); }), HttpStatusCode.Unauthorized),
+            (ProfileToken(subject, typ: "JWT"), HttpStatusCode.Unauthorized),
+            (ProfileToken(subject, tweak: d => d.Claims.Remove("sub")), HttpStatusCode.Forbidden),
+            ("invalid-token", HttpStatusCode.Unauthorized),
+        };
+        foreach (var (token, expected) in invalid)
+        {
+            var result = await Send(browser, HttpMethod.Get, "/api/me", jar, tweak: r => r.Headers.Authorization = new("Bearer", token));
+            Assert.Equal(expected, result.StatusCode);
+            Assert.False(result.Headers.Contains("Set-Cookie"));
+        }
+        using var foreign = System.Security.Cryptography.RSA.Create(2048);
+        var forged = Forge.Token(d => { d.Audience = LabEnv.ProfileAudience; d.Claims["client_id"] = LabEnv.ProfileCpfClient; }, foreign);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/me", jar, tweak: r => r.Headers.Authorization = new("Bearer", forged))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/bff/user", jar)).StatusCode); // não encerra sessão independente
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/admin/users", jar)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/me", jar)).StatusCode); // cookie antigo continua funcionando
+        Assert.Contains(bff.Logs.Lines, l => l.Contains("profile-forward stage=ApiResponse status=401"));
+        foreach (var token in invalid.Select(x => x.Token).Append(forged)) Assert.DoesNotContain(bff.Logs.Lines, l => l.Contains(token));
+    }
+
+    [LabFact]
+    public async Task Bearer_sem_concessao_ou_com_clientes_contraditorios_nao_obtem_cpf()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api, ProfileConfig());
+        using var client = Browser(bff);
+        var subject = "grant-" + Guid.NewGuid().ToString("N");
+        foreach (var token in new[]
+        {
+            ProfileToken(subject, LabEnv.OtherConsumerClient),
+            ProfileToken(subject, tweak: d => d.Claims["azp"] = LabEnv.OtherConsumerClient),
+            ProfileToken(subject, tweak: d => d.Claims["client_id"] = new[] { LabEnv.ProfileCpfClient, LabEnv.OtherConsumerClient }),
+            ProfileToken(subject, tweak: d => d.Claims.Remove("client_id")),
+        })
+            Assert.Equal(HttpStatusCode.Forbidden, (await Send(client, HttpMethod.Get, "/api/me", tweak: r => r.Headers.Authorization = new("Bearer", token))).StatusCode);
+        var basic = await Send(client, HttpMethod.Get, "/api/me", tweak: r => r.Headers.Authorization = new("Bearer", ProfileToken(subject, LabEnv.ProfileBasicClient)));
+        Assert.Equal(HttpStatusCode.OK, basic.StatusCode); // sem grant cpf, não revela nem o cadastro
+        var body = JsonDocument.Parse(await basic.Content.ReadAsStringAsync()).RootElement;
+        Assert.False(body.TryGetProperty("cpf", out _));
+        Assert.False(body.TryGetProperty("cpfRegistered", out _));
+        foreach (var token in new[]
+        {
+            ProfileToken(subject, tweak: d => d.Claims["azp"] = LabEnv.ProfileCpfClient),
+            ProfileToken(subject, tweak: d => { d.Claims.Remove("client_id"); d.Claims["azp"] = LabEnv.ProfileCpfClient; }),
+        })
+            Assert.Equal(HttpStatusCode.OK, (await Send(client, HttpMethod.Get, "/api/me", tweak: r => r.Headers.Authorization = new("Bearer", token))).StatusCode);
+    }
+
+    [LabFact]
+    public async Task Roteamento_Bearer_e_fechado_sem_encaminhar_cookies_identidade_query_ou_metodos_de_escrita()
+    {
+        await using var api = f.Lab.Factory();
+        var upstream = new RecordingHandler();
+        await using var bff = NewBff(api, ProfileConfig(), () => upstream);
+        using var client = Browser(bff);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(client, HttpMethod.Get, "/api/me")).StatusCode);
+        foreach (var auth in new[] { "", "Basic abc", "Bearer", "Bearer a,b", "Bearer a b", "Bearer " + new string('x', 16385) })
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Send(client, HttpMethod.Get, "/api/me", tweak: r => r.Headers.TryAddWithoutValidation("Authorization", auth))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(client, HttpMethod.Get, "/api/me", tweak: r => r.Headers.TryAddWithoutValidation("Authorization", new[] { "Bearer a", "Bearer b" }))).StatusCode);
+        foreach (var method in new[] { HttpMethod.Post, HttpMethod.Put, HttpMethod.Delete, HttpMethod.Head })
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(client, method, "/api/me", tweak: r => r.Headers.Authorization = new("Bearer", "synthetic"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(client, HttpMethod.Get, "/api/me?subject=sensitive", tweak: r => r.Headers.Authorization = new("Bearer", "synthetic"))).StatusCode);
+        Assert.Empty(upstream.Calls); // rejeições anteriores ao endpoint da API
+        var success = await Send(client, HttpMethod.Get, "/api/me", tweak: r =>
+        {
+            r.Headers.Authorization = new("Bearer", "synthetic");
+            r.Headers.Add("Cookie", "foreign=synthetic-cookie");
+            r.Headers.Add("Remote-User", "foreign-user");
+        });
+        Assert.Equal(HttpStatusCode.OK, success.StatusCode);
+        Assert.Single(upstream.Calls);
+        Assert.Equal((HttpMethod.Get, "/api/me", "Bearer synthetic", ""), upstream.Calls[0]);
+        Assert.DoesNotContain(upstream.Headers, h => h is "Cookie" or "Remote-User" or "X-Forwarded-User");
+        Assert.DoesNotContain(bff.Logs.Lines, l => l.Contains("sensitive") || l.Contains("synthetic-cookie"));
+        await using var disabled = NewBff(api, upstream: () => new RecordingHandler());
+        using var disabledClient = Browser(disabled);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(disabledClient, HttpMethod.Get, "/api/me", tweak: r => r.Headers.Authorization = new("Bearer", "synthetic"))).StatusCode);
+    }
+
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public List<(HttpMethod Method, string Path, string? Auth, string Body)> Calls { get; } = [];
+        public List<string> Headers { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
             lock (Calls) Calls.Add((request.Method, request.RequestUri!.PathAndQuery, request.Headers.Authorization?.ToString(), body));
+            lock (Headers) Headers.AddRange(request.Headers.Select(h => h.Key));
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
         }
     }

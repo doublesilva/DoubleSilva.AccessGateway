@@ -50,6 +50,8 @@ public sealed class BffOptions
     /// Meu Perfil (T09.10.8). Desligado (padrão): comportamento anterior — só quem está em <see cref="AdminGroup"/> recebe sessão e <c>/api/me</c> não existe.
     /// Ligado: qualquer usuário autenticado recebe sessão, mas SÓ <c>/api/me</c> e <c>/api/me/cpf</c> lhe são encaminhados; as rotas administrativas continuam exigindo o grupo administrativo.
     /// O cliente OIDC do BFF precisa então ter também a audience de perfil no Authelia.
+    /// GET /api/me também transporta Bearer de integrações sem cookie; sua autenticação e concessão
+    /// de atributos continuam exclusivamente na política de perfil da API. PUT permanece cookie + CSRF.
     /// </summary>
     public bool ProfileEnabled { get; set; }
 }

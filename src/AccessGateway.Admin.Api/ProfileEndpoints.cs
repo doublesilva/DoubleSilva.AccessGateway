@@ -119,10 +119,14 @@ namespace AccessGateway.Admin.Api
             return OidcRules.ValidateIssuer(issuer) is null && OidcRules.ValidateSubject(subject) is null;
         }
 
-        /// <summary>O cliente OIDC do token se estiver listado em Profile:Clients (client_id, ou azp na falta dele); senão null.</summary>
+        /// <summary>Cliente listado (client_id, ou azp na falta dele); se ambos existem devem concordar. Duplicatas ou contradições falham fechadas.</summary>
         internal static AdminApiOptions.ProfileClientOptions? ProfileClient(System.Security.Claims.ClaimsPrincipal user, AdminApiOptions options)
         {
-            var clientId = user.FindFirst("client_id")?.Value ?? user.FindFirst("azp")?.Value;
+            var clients = user.FindAll("client_id").ToArray();
+            var parties = user.FindAll("azp").ToArray();
+            if (clients.Length > 1 || parties.Length > 1) return null;
+            var clientId = clients.SingleOrDefault()?.Value ?? parties.SingleOrDefault()?.Value;
+            if (parties.Length == 1 && !string.Equals(parties[0].Value, clientId, StringComparison.Ordinal)) return null;
             return clientId is null ? null : options.Profile.Clients.FirstOrDefault(c => string.Equals(c.ClientId, clientId, StringComparison.Ordinal));
         }
     }
