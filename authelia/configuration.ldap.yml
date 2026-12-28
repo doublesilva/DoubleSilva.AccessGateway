@@ -75,9 +75,23 @@ storage:
   local:
     path: '/data/db.sqlite3'
 
+# E-mails do Authelia (código de confirmação da troca de senha). SMTP só com GATEWAY_SMTP_ADDRESS no arquivo de ambiente;
+# sem ela, o código vai para o arquivo de sempre. Os comentários com if/else/end dentro do bloco são do filtro de template: não remover.
+# Senha em /secrets/SMTP_PASSWORD. Ativação e volta: docs/T10.1-smtp-e-portal.md.
 notifier:
+  # {{ if env "GATEWAY_SMTP_ADDRESS" }}
+  smtp:
+    address: '{{ env "GATEWAY_SMTP_ADDRESS" }}'
+    username: '{{ env "GATEWAY_SMTP_USERNAME" }}'
+    password: '{{ secret "/secrets/SMTP_PASSWORD" | replace "'" "''" }}'
+    sender: '{{ env "GATEWAY_SMTP_SENDER" }}'
+    subject: '[Access Gateway] {title}'
+  # O provedor fora do ar não pode impedir o Authelia de subir: isso derrubaria o login de todos os aplicativos.
+  disable_startup_check: true
+  # {{ else }}
   filesystem:
     filename: '/data/notification.txt'
+  # {{ end }}
 
 identity_providers:
   oidc:

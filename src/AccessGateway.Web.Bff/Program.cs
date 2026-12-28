@@ -179,6 +179,9 @@ namespace AccessGateway.Web.Bff
                 return Results.StatusCode(StatusCodes.Status204NoContent);
             });
 
+            // Encerra também o login único: a página /logout do Authelia faz a saída e volta ao portal. Destino fixo, só da configuração (nada vem da requisição).
+            app.MapGet("/bff/logout/authelia", () => Results.Redirect($"{options.Authority.TrimEnd('/')}/logout?rd={Uri.EscapeDataString(options.PublicBaseUrl.TrimEnd('/') + "/")}"));
+
             // Encaminhamento autenticado por LISTA FECHADA de rota+método (não é um proxy de /api/admin/*); o token vem da sessão, nunca do navegador.
             //   usuários (T09.8.1): /api/admin/users[/**] — GET, POST, PUT
             //   convites (T09.8.2): GET|POST /api/admin/invitations e POST /api/admin/invitations/{guid}/revoke

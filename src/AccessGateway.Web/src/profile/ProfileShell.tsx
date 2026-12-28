@@ -42,7 +42,7 @@ export function ProfileShell({ api, goToLogin = defaultGoToLogin }: { api: Admin
     goToLogin(loginUrl('/perfil'));
   };
 
-  return <ProfilePage api={api} session={session} sessionLost={sessionLost} onLogout={async () => { await api.logout(session.csrfToken); setBoot({ state: 'loading' }); goToLogin(loginUrl('/perfil')); }} />;
+  return <ProfilePage api={api} session={session} sessionLost={sessionLost} onLogout={async () => { await api.logout(session.csrfToken); setBoot({ state: 'loading' }); goToLogin('/saiu'); }} />;
 }
 
 function describe(error: AdminError): string {
@@ -121,7 +121,7 @@ function ProfilePage({ api, session, sessionLost, onLogout }: { api: AdminApi; s
 
   const display = session.name ?? session.username ?? session.email ?? 'Usuário';
   return (
-    <div className="agw-page">
+    <div className="agw-profile">
       <header className="agw-topbar">
         <span className="agw-brand-name">Access Gateway</span>
         <span className="agw-identity" title={session.email ?? undefined}>{display}</span>
@@ -134,7 +134,9 @@ function ProfilePage({ api, session, sessionLost, onLogout }: { api: AdminApi; s
         {loaded.state === 'denied' && <Alert tone="error">Esta conta não tem acesso ao perfil. Procure o administrador.</Alert>}
         {loaded.state === 'error' && <Alert tone="error">Não foi possível carregar o seu perfil. Recarregue a página.</Alert>}
         {loaded.state === 'ready' && (
-          <Card title="Seu CPF" subtitle="Usado pelos aplicativos do Access Gateway que precisam identificar você.">
+          <section className="agw-panel agw-form" aria-labelledby="p-cpf">
+            <h2 id="p-cpf" className="agw-h2">Seu CPF</h2>
+            <p className="agw-subtitle">Usado pelos aplicativos do Access Gateway que precisam identificar você.</p>
             {loaded.profile.cpfRegistered && loaded.profile.cpf ? (
               <>
                 <p data-testid="cpf-value">{reveal ? formatCpf(loaded.profile.cpf) : maskCpf(loaded.profile.cpf)}</p>
@@ -150,7 +152,7 @@ function ProfilePage({ api, session, sessionLost, onLogout }: { api: AdminApi; s
                 <Button type="submit" busy={busy}>Salvar CPF</Button>
               </form>
             )}
-          </Card>
+          </section>
         )}
       </main>
     </div>

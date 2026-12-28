@@ -87,6 +87,7 @@ export function errorText(e: AdminError): { title: string; text: string } {
     case 'conflict': return { title: 'Dados já em uso.', text: e.fields.length ? `Já existe um cadastro com o mesmo ${fieldList(e.fields)}.` : 'Já existe um cadastro com estes dados.' };
     case 'version-conflict': return { title: 'O cadastro foi alterado por outra pessoa.', text: 'Nada foi sobrescrito. Recarregue os dados atuais antes de alterar novamente.' };
     case 'invalid-transition': return { title: 'Transição não permitida.', text: 'O status atual não permite esta ação.' };
+    case 'self-disable': return { title: 'Você não pode desativar a própria conta.', text: 'Peça a outro administrador. Nada foi alterado.' };
     case 'activation-not-ready': return { title: 'O cadastro ainda não está pronto para ativação.', text: 'Há etapas pendentes do convite. Nada foi alterado.' };
     case 'idempotency-key-conflict': return { title: 'Cadastro anterior com outro conteúdo.', text: 'Uma tentativa anterior com esta chave pode ter sido concluída com dados diferentes. Consulte a lista de usuários antes de repetir.' };
     case 'invalid-validity': return { title: 'Validade fora da faixa.', text: 'Informe uma validade em horas dentro da faixa permitida (1 a 168).' };

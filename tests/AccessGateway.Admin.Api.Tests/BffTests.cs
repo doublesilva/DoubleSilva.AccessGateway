@@ -335,6 +335,21 @@ public class BffTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/bff/logout", new Jar())).StatusCode); // idempotente
     }
 
+    [LabFact]
+    public async Task Encerrar_o_login_unico_leva_so_ao_Authelia_configurado_e_ignora_destinos_da_requisicao()
+    {
+        await using var api = f.Lab.Factory();
+        await using var bff = NewBff(api);
+        using var browser = Browser(bff);
+        foreach (var query in new[] { "", "?rd=https://evil.example.test", "?returnUrl=//evil.example.test" })
+        {
+            var r = await Send(browser, HttpMethod.Get, "/bff/logout/authelia" + query);
+            Assert.Equal(HttpStatusCode.Redirect, r.StatusCode);
+            var expected = Config()["Bff:PublicBaseUrl"]!.TrimEnd('/') + "/";
+            Assert.Equal($"{Config()["Bff:Authority"]!.TrimEnd('/')}/logout?rd={Uri.EscapeDataString(expected)}", r.Headers.Location!.OriginalString);
+        }
+    }
+
     // ---------- encaminhamento e CSRF ----------
 
     [LabFact]

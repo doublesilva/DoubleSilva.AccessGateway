@@ -149,6 +149,9 @@ body {
 
 /* ---------- Área administrativa (T09.8.1) — mobile-first ---------- */
 .agw-admin { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: auto auto 1fr; grid-template-columns: minmax(0, 1fr); }
+.agw-profile { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); }
+.agw-destinations { display: grid; gap: 12px; }
+.agw-destinations .agw-btn { width: 100%; }
 .agw-topbar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .agw-topbar .agw-brand-name { margin-right: auto; }
 .agw-identity { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 0.9rem; }

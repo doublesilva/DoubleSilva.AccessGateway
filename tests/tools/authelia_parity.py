@@ -29,11 +29,23 @@ SALDO360_PROFILE = [
 ]
 
 
-def drop_saldo360_profile(green):
+# T10.1: ramo SMTP do notificador, opcional por ambiente (a Blue só tem o de arquivo). Também só como sequência exata.
+SMTP_NOTIFIER = [
+    "  smtp:",
+    "    address: '{{ env \"GATEWAY_SMTP_ADDRESS\" }}'",
+    "    username: '{{ env \"GATEWAY_SMTP_USERNAME\" }}'",
+    "    password: '{{ secret \"/secrets/SMTP_PASSWORD\" | replace \"'\" \"''\" }}'",
+    "    sender: '{{ env \"GATEWAY_SMTP_SENDER\" }}'",
+    "    subject: '[Access Gateway] {title}'",
+    "  disable_startup_check: true",
+]
+
+
+def drop_sequence(green, sequence):
     out, i = [], 0
     while i < len(green):
-        if green[i : i + len(SALDO360_PROFILE)] == SALDO360_PROFILE:
-            i += len(SALDO360_PROFILE)
+        if green[i : i + len(sequence)] == sequence:
+            i += len(sequence)
             continue
         out.append(green[i])
         i += 1
@@ -71,7 +83,8 @@ def drop_accessgateway(green):
 def main():
     blue = normalize(sys.argv[1], ALLOWED)       # Blue com os caminhos já trocados pelos da Green
     green = [l for l in normalize(sys.argv[2], {}) if l not in GREEN_ONLY]
-    green = drop_saldo360_profile(green)
+    green = drop_sequence(green, SALDO360_PROFILE)
+    green = drop_sequence(green, SMTP_NOTIFIER)
     green = drop_accessgateway(green)
     delta = list(difflib.unified_diff(blue, green, "blue", "green", lineterm="", n=1))
     if delta:

@@ -103,6 +103,7 @@ export function UserDetailPage({ id }: { id: string }) {
   }
 
   const user = load.user;
+  const self = user.username === session.username; // a API também recusa, quando a conta tem vínculo OIDC
   return (
     <section aria-labelledby="agw-main-title">
       <p><Link to="/admin/usuarios" className="agw-link">← Usuários</Link></p>
@@ -129,8 +130,9 @@ export function UserDetailPage({ id }: { id: string }) {
           </dl>
           <div className="agw-actions">
             {user.status !== 'Active' ? <Button type="button" onClick={() => { setNotice(null); setConfirm('activate'); }}>Ativar</Button> : null}
-            {user.status !== 'Disabled' ? <Button type="button" variant="secondary" onClick={() => { setNotice(null); setConfirm('disable'); }}>Desativar</Button> : null}
+            {user.status !== 'Disabled' && !self ? <Button type="button" variant="secondary" onClick={() => { setNotice(null); setConfirm('disable'); }}>Desativar</Button> : null}
           </div>
+          {self && user.status !== 'Disabled' ? <p className="agw-hint">Esta é a sua conta. Só outro administrador pode desativá-la.</p> : null}
         </section>
 
         <section className="agw-panel" aria-labelledby="p-sync">

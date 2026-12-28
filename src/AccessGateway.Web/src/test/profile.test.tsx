@@ -169,7 +169,7 @@ describe('Meu Perfil: sessão', () => {
     expect(unauth.session.mock.calls.length).toBeLessThanOrEqual(2);
   });
 
-  it('logout encerra a sessão e volta ao login do Meu Perfil, sem revalidar', async () => {
+  it('logout encerra a sessão e vai à página de saída (não ao login, que entraria de novo sozinho)', async () => {
     const m = mockApi();
     const go = vi.fn();
     render(<ProfileShell api={m.api} goToLogin={go} />);
@@ -177,8 +177,17 @@ describe('Meu Perfil: sessão', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sair' }));
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
     expect(m.logout).toHaveBeenCalledWith(CSRF);
-    expect(go).toHaveBeenCalledWith('/bff/login?returnUrl=%2Fperfil');
+    expect(go).toHaveBeenCalledWith('/saiu');
     expect(m.session).toHaveBeenCalledTimes(1);
+  });
+
+  it('tem um único conteúdo principal e um único título de nível 1', async () => {
+    const m = mockApi();
+    render(<ProfileShell api={m.api} goToLogin={vi.fn()} />);
+    await screen.findByLabelText('CPF');
+    expect(screen.getAllByRole('main')).toHaveLength(1);
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole('main')).not.toContainElement(screen.getByRole('button', { name: 'Sair' }));
   });
 
   it('administrador vê o atalho para a administração; usuário comum não', async () => {
