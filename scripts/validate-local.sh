@@ -135,6 +135,20 @@ EOF
     > "$TMP/data/users_database.yml"
 }
 
+authelia_smtp_validate() { # variante LDAP (a de produção) com o SMTP ligado por ambiente
+  docker run --rm --network none \
+    -v "$REPO/authelia/configuration.ldap.yml:/config/configuration.yml:ro" \
+    -v "$REPO/$TMP/secrets:/secrets:ro" -v "$REPO/$TMP/data:/data" \
+    -e X_AUTHELIA_CONFIG_FILTERS=template \
+    -e AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/secrets/JWT_SECRET \
+    -e AUTHELIA_SESSION_SECRET_FILE=/secrets/SESSION_SECRET \
+    -e AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/secrets/STORAGE_ENCRYPTION_KEY \
+    -e AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE=/secrets/LDAP_PASSWORD \
+    -e GATEWAY_SMTP_ADDRESS=submission://smtp.example.com:587 -e GATEWAY_SMTP_USERNAME=usuario@example.com \
+    -e "GATEWAY_SMTP_SENDER=Access Gateway <gateway@example.com>" \
+    "$AUTHELIA_IMAGE" authelia validate-config --config /config/configuration.yml
+}
+
 check_authelia() {
   step "Authelia"
   if py tests/tools/authelia_parity.py tests/baseline/blue-configuration.redacted.yml authelia/configuration.yml; then
@@ -177,6 +191,16 @@ check_authelia() {
   else
     bad "authelia validate-config (LDAP): $(tail -5 "$TMP/authelia-ldap.out")"
   fi
+
+  # T10.1: ramo SMTP do notificador, com senha contendo aspas, cifrão e barra; sem o arquivo da senha a configuração é recusada.
+  printf '%s\n' "fic'ticio\"\$x\\#: {" > "$TMP/secrets/SMTP_PASSWORD"
+  if authelia_smtp_validate > "$TMP/authelia-smtp.out" 2>&1; then
+    ok "authelia validate-config com SMTP ativo (senha fictícia com caracteres especiais)"
+  else
+    bad "authelia validate-config (SMTP): $(tail -5 "$TMP/authelia-smtp.out")"
+  fi
+  rm -f "$TMP/secrets/SMTP_PASSWORD"
+  if authelia_smtp_validate > /dev/null 2>&1; then bad "SMTP ativo sem SMTP_PASSWORD foi aceito"; else ok "SMTP ativo sem SMTP_PASSWORD é recusado"; fi
 }
 
 check_compose() {

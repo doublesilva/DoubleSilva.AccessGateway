@@ -77,6 +77,7 @@ export type AdminError =
   | { kind: 'cpf-in-use' } // o CPF pertence a outra pessoa (não se informa a quem)
   | { kind: 'version-conflict' }
   | { kind: 'invalid-transition' }
+  | { kind: 'self-disable' } // o administrador não desativa a própria conta
   | { kind: 'activation-not-ready'; pendingSteps: string[] }
   | { kind: 'idempotency-key-conflict' }
   | { kind: 'invalid-validity' }
@@ -164,6 +165,7 @@ function failure(res: Response, json: Record<string, unknown>): AdminError {
     case 409:
       if (c === 'version-conflict') return { kind: 'version-conflict' };
       if (c === 'invalid-transition') return { kind: 'invalid-transition' };
+      if (c === 'self-disable') return { kind: 'self-disable' };
       if (c === 'activation-not-ready') return { kind: 'activation-not-ready', pendingSteps: strings(json.pendingSteps) };
       if (c === 'idempotency-key-conflict') return { kind: 'idempotency-key-conflict' };
       if (c === 'invitation-already-pending') return { kind: 'invitation-already-pending' };

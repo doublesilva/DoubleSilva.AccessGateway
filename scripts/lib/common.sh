@@ -195,6 +195,17 @@ lldap_preflight() {
   log "pré-flight do LLDAP: healthy, healthcheck ok, conta de serviço autentica"
 }
 
+# SMTP do Authelia (T10.1): com GATEWAY_SMTP_ADDRESS e sem o arquivo da senha, o template da configuração falha e o Authelia não sobe.
+env_value() { # chave do arquivo de ambiente (o valor exportado por load_env tem precedência, como no docker compose)
+  [ -z "${!1:-}" ] || { printf '%s' "${!1}"; return; }
+  sed -n "s/^$1=//p" "$GATEWAY_ENV_FILE" 2>/dev/null | tail -1 | tr -d "\"' \r"
+}
+smtp_preflight() {
+  [ -n "$(env_value GATEWAY_SMTP_ADDRESS)" ] || return 0
+  [ -n "$(env_value GATEWAY_SMTP_USERNAME)" ] && [ -n "$(env_value GATEWAY_SMTP_SENDER)" ] || { warn "pré-flight: SMTP sem GATEWAY_SMTP_USERNAME ou GATEWAY_SMTP_SENDER"; return 1; }
+  [ -s "$GATEWAY_ROOT/secrets/authelia/SMTP_PASSWORD" ] || { warn "pré-flight: secrets/authelia/SMTP_PASSWORD ausente"; return 1; }
+}
+
 # Compose da Green. Com o backend ldap: + compose.lldap.yml e o perfil lldap, e pré-flight antes de todo `up`.
 # GATEWAY_COMPOSE_TEST_OVERRIDE: override de isolamento, SÓ nos laboratórios.
 # Um `up` que não recria o Authelia dispensa o pré-flight: `--no-deps` citando o caddy e NÃO citando authelia/lldap
@@ -215,6 +226,9 @@ up_touches_authelia() {
 
 compose_green() {
   local files=(-f "$GATEWAY_APP_DIR/compose.yml") flags=() proj=()
+  if [ "${1:-}" = up ] && up_touches_authelia "$@"; then
+    smtp_preflight || die "pré-flight do SMTP falhou: nada foi recriado (o Authelia ficaria parado; T10.1)"
+  fi
   if [ "$(auth_backend)" = ldap ]; then
     files+=(-f "$GATEWAY_APP_DIR/compose.lldap.yml")
     flags=(--profile lldap)

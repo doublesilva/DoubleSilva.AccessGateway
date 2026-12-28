@@ -20,6 +20,12 @@ public enum ApplicationError
     /// <summary>Transição de status não permitida.</summary>
     InvalidTransition,
 
+    /// <summary>O administrador tentou desativar a própria conta. Nada foi gravado.</summary>
+    SelfDisable,
+
+    /// <summary>A conta do administrador que pediu a desativação já está desativada. Nada foi gravado.</summary>
+    ActorDisabled,
+
     /// <summary>Falha da camada criptográfica (chave, formato). Nada foi gravado.</summary>
     CryptoFailure,
 

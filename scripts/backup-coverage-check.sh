@@ -85,6 +85,9 @@ if [ -e "$LLDAP_MARKER" ]; then
     printf '[PASS] %-12s senhas iniciais da migração fora do backup\n' LLDAP; PASS=$((PASS + 1))
   fi
 fi
+# SMTP do Authelia (T10.1): exigido só depois de gravado no host. Restaurar com o SMTP ativo e sem este arquivo impede o Authelia de subir.
+SMTP_MARKER=${SMTP_MARKER:-$G/secrets/authelia/SMTP_PASSWORD}
+[ ! -e "$SMTP_MARKER" ] || need "SMTP" "$G/secrets/authelia/SMTP_PASSWORD"
 if grep -qE '^/srv/accessgateway/data/authelia/db\.sqlite3$' "$LIST"; then
   printf '[FAIL] %-12s banco ativo da Green copiado como arquivo (deveria ir só por snapshot)\n' Green; FAIL=$((FAIL + 1))
 else

@@ -11,7 +11,8 @@ cd /repo || exit 1
 git show 99fd9dc:authelia/configuration.ldap.yml | tr -d '\r' > "$W/srv/app/authelia/configuration.ldap.yml"
 git show 99fd9dc:authelia/configuration.yml | tr -d '\r' > "$W/srv/app/authelia/configuration.yml"
 cp /repo/deploy/server/pre-deploy/activate-profile.sh /repo/deploy/server/pre-deploy/lib.sh /tmp/pkg/
-tr -d '\r' < /repo/authelia/configuration.ldap.yml > /tmp/pkg/configuration.ldap.yml; tr -d '\r' < /repo/authelia/configuration.yml > /tmp/pkg/configuration.yml
+# a versão que o roteiro instala (hashes fixos nele); a T10.1 altera o notificador depois
+git show 0e9af19:authelia/configuration.ldap.yml | tr -d '\r' > /tmp/pkg/configuration.ldap.yml; git show 0e9af19:authelia/configuration.yml | tr -d '\r' > /tmp/pkg/configuration.yml
 printf '#!/bin/sh\necho "oidc-clients-check: 10 verificações OK"\n' > "$W/srv/app/scripts/oidc-clients-check.sh"
 : > "$W/srv/app/compose.yml"; : > "$W/srv/app/compose.lldap.yml"; : > "$W/srv/accessgateway.env"; : > "$W/deploy/compose.yml"; : > /etc/accessgateway/ca/caddy-root.crt
 printf 'ASPNETCORE_ENVIRONMENT=Production\nAdminApi__Authentication__Audience=accessgateway-admin-api' > "$W/etc/api.env"   # sem newline final de propósito

@@ -1230,6 +1230,8 @@ namespace AccessGateway.Admin.Api
                 ApplicationError.NotFound => Problem(404, "not-found", "Identidade não encontrada."),
                 ApplicationError.VersionConflict => Problem(409, "version-conflict", "A identidade foi alterada por outra operação (versão desatualizada). Consulte a versão atual e reaplique; nada foi sobrescrito."),
                 ApplicationError.InvalidTransition => Problem(409, "invalid-transition", "Transição de status não permitida a partir do estado atual."),
+                ApplicationError.SelfDisable => Problem(409, "self-disable", "Um administrador não pode desativar a própria conta. Nada foi alterado."),
+                ApplicationError.ActorDisabled => Problem(403, "actor-disabled", "A conta do administrador que fez o pedido está desativada. Nada foi alterado."),
                 // T09.7.4: identidade criada por convite ainda não pronta (etapas gerais; nenhum segredo): nada foi alterado, enfileirado ou auditado como alteração
                 ApplicationError.ActivationNotReady => Results.Json(new ProblemDetails
                 {
@@ -1284,6 +1286,8 @@ namespace AccessGateway.Admin.Api
                     ApplicationError.VersionConflict => (AdminAuditResult.VersionConflict, "VersionConflict"),
                     ApplicationError.NotFound => (AdminAuditResult.NotFound, "NotFound"),
                     ApplicationError.InvalidTransition => (AdminAuditResult.Failed, "InvalidTransition"),
+                    ApplicationError.SelfDisable => (AdminAuditResult.Failed, "SelfDisable"),
+                    ApplicationError.ActorDisabled => (AdminAuditResult.Failed, "ActorDisabled"),
                     ApplicationError.ActivationNotReady => (AdminAuditResult.Conflict, "ActivationNotReady"),
                     ApplicationError.CryptoFailure => (AdminAuditResult.Failed, "CryptoFailure"),
                     ApplicationError.StorageFailure when result.Outcome == StorageOutcome.Unknown => (AdminAuditResult.OutcomeUnknown, "StorageUnknown"),

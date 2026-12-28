@@ -96,5 +96,13 @@ check "senha inicial da migração no backup: FAIL" bash -c "! $LCHK > /tmp/o.lo
 listing "${FUTURO[@]}"
 check "LLDAP não provisionado e ausente do backup: sem exigência (25 PASS)" bash -c "$CHK > /tmp/o.log; grep -q 'RESULTADO: 25 PASS, 0 pendente(s), 0 FAIL' /tmp/o.log"
 
+# T10.1 — senha do SMTP: só é exigida depois de gravada no host (marcador)
+touch /tmp/smtp-marker
+SCHK="env SMTP_MARKER=/tmp/smtp-marker $CHK"
+listing "${FUTURO[@]}" "$G/secrets/authelia/SMTP_PASSWORD"
+check "SMTP configurado e coberto: 26 PASS, 0 FAIL" bash -c "$SCHK > /tmp/o.log; grep -q 'RESULTADO: 26 PASS, 0 pendente(s), 0 FAIL' /tmp/o.log"
+listing "${FUTURO[@]}"
+check "SMTP configurado e senha fora do backup: FAIL nominal" bash -c "! $SCHK > /tmp/o.log && grep -F '[FAIL]' /tmp/o.log | grep -q SMTP_PASSWORD"
+
 printf '\nRESULTADO: %d PASS, %d FAIL\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

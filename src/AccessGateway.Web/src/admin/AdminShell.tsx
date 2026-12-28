@@ -41,7 +41,7 @@ export function AdminShell({ api, goToLogin = defaultGoToLogin }: { api: AdminAp
     return (
       <Card title="Acesso negado" subtitle="Você entrou, mas esta conta não é de administrador.">
         <Alert tone="error">Para usar o portal administrativo é preciso pertencer ao grupo de administradores do Access Gateway. Procure quem administra o sistema.</Alert>
-        <Link to="/admin/usuarios" className="agw-link">Tentar com outra conta</Link>
+        <a href="/bff/logout/authelia" className="agw-link">Sair e entrar com outra conta</a>
       </Card>
     );
   if (path === '/admin/login-falhou')
@@ -76,7 +76,7 @@ export function AdminShell({ api, goToLogin = defaultGoToLogin }: { api: AdminAp
   async function logout() {
     await api.logout(session.csrfToken);
     setBoot({ state: 'loading' });
-    goToLogin(loginUrl('/admin/usuarios'));
+    goToLogin('/saiu'); // não ao login: com o Authelia ainda conectado, ele entraria de novo sozinho
   }
 
   const ctx: Ctx = { api, session, sessionLost: () => { setBoot({ state: 'redirecting' }); goToLogin(loginUrl(window.location.pathname)); } };

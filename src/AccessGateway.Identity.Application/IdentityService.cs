@@ -286,6 +286,8 @@ public sealed class IdentityService : IIdentityService
             StoreError.DuplicateId => IdentityResult<IdentityView>.Conflicted([IdentityField.Username]),
             StoreError.ConcurrencyConflict => IdentityResult<IdentityView>.Failed(ApplicationError.VersionConflict),
             StoreError.InvalidTransition => IdentityResult<IdentityView>.Failed(ApplicationError.InvalidTransition),
+            StoreError.SelfDisable => IdentityResult<IdentityView>.Failed(ApplicationError.SelfDisable),
+            StoreError.ActorDisabled => IdentityResult<IdentityView>.Failed(ApplicationError.ActorDisabled),
             StoreError.IdempotencyReplay => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotentReplay),
             StoreError.IdempotencyKeyConflict => IdentityResult<IdentityView>.Failed(ApplicationError.IdempotencyKeyConflict),
             StoreError.InvitationUnavailable => IdentityResult<IdentityView>.Failed(ApplicationError.InvitationUnavailable),

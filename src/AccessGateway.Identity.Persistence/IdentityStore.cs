@@ -70,6 +70,12 @@ public enum StoreError
     /// <summary>Transição de status não permitida pelo domínio.</summary>
     InvalidTransition,
 
+    /// <summary>O ator (vínculo OIDC) é a própria identidade a desativar: nada foi gravado.</summary>
+    SelfDisable,
+
+    /// <summary>A identidade do ator já está desativada: nada foi gravado.</summary>
+    ActorDisabled,
+
     /// <summary>A chave de idempotência já tem resultado confirmado para a MESMA requisição: nada foi gravado, use o resultado anterior.</summary>
     IdempotencyReplay,
 
@@ -176,7 +182,7 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
     /// Grava a mudança e, se houver, a intenção de provisionamento NA MESMA transação PostgreSQL: ou as duas são confirmadas, ou nenhuma.
     /// Qualquer falha (inclusive exceção ao registrar a intenção) desfaz a mudança de identidade.
     /// </summary>
-    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null, bool requireInvitationReadiness = false)
+    private static async Task<StoreResult<StoredIdentity>> SaveWithIntentAsync(IdentityDbContext db, IdentityRecord record, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, AdminIdempotency? idempotency = null, InvitationConsumption? invitation = null, bool requireInvitationReadiness = false, bool guardActor = false)
     {
         var changed = db.ChangeTracker.HasChanges(); // edição sem diferença não gera UPDATE (nem nova versão): então também não gera intenção
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -214,6 +220,13 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
                     await tx.RollbackAsync(ct);
                     return StoreResult<StoredIdentity>.NotReady(pending);
                 }
+            }
+
+            if (guardActor && changed && audit is not null
+                && await CheckDisablingActorAsync((NpgsqlTransaction)tx.GetDbTransaction(), audit, record.Id, ct) is var refusal and not StoreError.None)
+            {
+                await tx.RollbackAsync(ct);
+                return StoreResult<StoredIdentity>.Fail(refusal);
             }
 
             await db.SaveChangesAsync(ct);
@@ -327,13 +340,32 @@ public sealed class IdentityStore(NpgsqlDataSource dataSource)
         if (record.Version != expectedVersion) return StoreResult<StoredIdentity>.Fail(StoreError.ConcurrencyConflict); // T09.6.5: versão antiga ⇒ conflito, mesmo que o estado desejado já tenha sido alcançado
         if (!HumanIdentity.IsAllowed(record.Status, to)) return StoreResult<StoredIdentity>.Fail(StoreError.InvalidTransition);
         record.Status = to;
-        return await SaveAsync(db, record, expectedVersion, intent, cancellationToken, audit, requireInvitationReadiness: to == IdentityStatus.Active);
+        return await SaveAsync(db, record, expectedVersion, intent, cancellationToken, audit, requireInvitationReadiness: to == IdentityStatus.Active, guardActor: to == IdentityStatus.Disabled);
     }
 
-    private static async Task<StoreResult<StoredIdentity>> SaveAsync(IdentityDbContext db, IdentityRecord record, long expectedVersion, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, bool requireInvitationReadiness = false)
+    /// <summary>
+    /// Mantém ao menos um administrador ativo: quem desativa nunca é o próprio alvo nem alguém já desativado, e as desativações são serializadas (dois
+    /// administradores não se desativam ao mesmo tempo). O grupo de administradores fica só no diretório, por isso a regra parte de quem age, não de uma contagem.
+    /// Sem vínculo OIDC não há como saber qual cadastro é o do ator, e a desativação segue.
+    /// </summary>
+    private static async Task<StoreError> CheckDisablingActorAsync(NpgsqlTransaction tx, AdminAuditEntry actor, Guid targetId, CancellationToken ct)
+    {
+        await using (var guard = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('agw-disable-identity', 0))", tx.Connection, tx))
+            await guard.ExecuteNonQueryAsync(ct);
+        await using var cmd = new NpgsqlCommand(
+            "SELECT i.id, i.status FROM identity.oidc_identity_links l JOIN identity.identities i ON i.id = l.person_id WHERE l.issuer = @i AND l.subject = @s", tx.Connection, tx);
+        cmd.Parameters.AddWithValue("i", actor.ActorIssuer);
+        cmd.Parameters.AddWithValue("s", actor.ActorSubject);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return StoreError.None;
+        if (r.GetGuid(0) == targetId) return StoreError.SelfDisable;
+        return r.GetString(1) == nameof(IdentityStatus.Disabled) ? StoreError.ActorDisabled : StoreError.None;
+    }
+
+    private static async Task<StoreResult<StoredIdentity>> SaveAsync(IdentityDbContext db, IdentityRecord record, long expectedVersion, ProvisioningIntent? intent, CancellationToken ct, AdminAuditEntry? audit = null, bool requireInvitationReadiness = false, bool guardActor = false)
     {
         db.Entry(record).Property(x => x.Version).OriginalValue = expectedVersion; // UPDATE ... WHERE id = @id AND version = @esperada
-        return await SaveWithIntentAsync(db, record, intent, ct, audit, requireInvitationReadiness: requireInvitationReadiness);
+        return await SaveWithIntentAsync(db, record, intent, ct, audit, requireInvitationReadiness: requireInvitationReadiness, guardActor: guardActor);
     }
 
     private readonly record struct Failure(StoreError Error, IdentityField[] Fields)

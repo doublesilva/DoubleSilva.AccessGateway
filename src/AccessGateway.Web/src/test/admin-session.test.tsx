@@ -138,7 +138,7 @@ describe('sessão do BFF: sem loop de consultas', () => {
     expect(session).not.toHaveBeenCalled();
   });
 
-  it('logout: encerra no BFF e vai ao login uma vez, sem revalidar a sessão', async () => {
+  it('logout: encerra no BFF e vai à página de saída uma vez, sem revalidar a sessão', async () => {
     const { api, session, logout } = mockApi(() => ok(ME));
     const goToLogin = vi.fn();
     render(<AdminShell api={api} goToLogin={goToLogin} />);
@@ -146,6 +146,7 @@ describe('sessão do BFF: sem loop de consultas', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sair' }));
     await waitFor(() => expect(goToLogin).toHaveBeenCalledTimes(1));
     await settle();
+    expect(goToLogin).toHaveBeenCalledWith('/saiu');
     expect(logout).toHaveBeenCalledWith(ME.csrfToken);
     expect(session).toHaveBeenCalledTimes(1);
   });

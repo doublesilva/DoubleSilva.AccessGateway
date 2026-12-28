@@ -119,6 +119,52 @@ public class AdminApiStatusTests(CreateFixture f) : IClassFixture<CreateFixture>
         Assert.Equal(2, await Ops(b));
     }
 
+    // ---------- T10.1: sempre resta um administrador ativo ----------
+
+    private static string AdminOf(string sub) => Forge.Token(d => d.Claims["sub"] = sub);
+
+    private async Task<(Guid Id, string Token)> LinkedAdmin()
+    {
+        var (id, _, _) = await NewUser();
+        Assert.Equal(HttpStatusCode.OK, (await Do(id, "activate", 1)).Status);
+        var sub = $"admin-{Guid.NewGuid():N}";
+        await Admin($"INSERT INTO identity.oidc_identity_links (link_id, issuer, subject, person_id) VALUES (gen_random_uuid(), '{LabEnv.Issuer}', '{sub}', '{id}')");
+        return (id, AdminOf(sub));
+    }
+
+    [LabFact]
+    public async Task Administrador_nao_desativa_a_propria_conta_mas_desativa_a_de_outro()
+    {
+        var (a, tokenA) = await LinkedAdmin();
+        var (b, tokenB) = await LinkedAdmin();
+        var (status, body) = await Do(a, "disable", 2, tokenA);
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Equal("urn:accessgateway:problem:self-disable", Type(body));
+        AssertSanitized(body);
+        Assert.Equal("Active:2", await StatusOf(a));
+        Assert.Equal(1, await Ops(a)); // só a ativação
+        Assert.Equal(1, await Count($"SELECT count(*) FROM identity.admin_audit_events WHERE person_id = '{a}' AND operation = 'DisableUser' AND error_code = 'SelfDisable' AND NOT confirmed_change"));
+
+        Assert.Equal(HttpStatusCode.OK, (await Do(b, "disable", 2, tokenA)).Status);
+        var (refused, why) = await Do(a, "disable", 2, tokenB); // B já foi desativado, mas o token dele ainda não venceu
+        Assert.Equal(HttpStatusCode.Forbidden, refused);
+        Assert.Equal("urn:accessgateway:problem:actor-disabled", Type(why));
+        Assert.Equal("Active:2", await StatusOf(a));
+    }
+
+    [LabFact]
+    public async Task Dois_administradores_desativando_um_ao_outro_ao_mesmo_tempo_um_sempre_continua_ativo()
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            var (a, tokenA) = await LinkedAdmin();
+            var (b, tokenB) = await LinkedAdmin();
+            var results = await Task.WhenAll(Do(b, "disable", 2, tokenA), Do(a, "disable", 2, tokenB));
+            Assert.Equal([HttpStatusCode.OK, HttpStatusCode.Forbidden], results.Select(r => r.Status).Order());
+            Assert.Equal(1, await Count($"SELECT count(*) FROM identity.identities WHERE id IN ('{a}', '{b}') AND status = 'Active'"));
+        }
+    }
+
     [LabFact]
     public async Task Repetir_com_o_estado_ja_alcancado_e_a_versao_atual_nao_gera_versao_nem_operacao()
     {
