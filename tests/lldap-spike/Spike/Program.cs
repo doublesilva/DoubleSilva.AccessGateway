@@ -53,8 +53,18 @@ try
             Report.Log($"bind LDAP em {args[1]} como {args[2]}: {(ok ? "ACEITO" : "RECUSADO")}");
             report.Check($"bind em {args[1]} como {args[2]} {(args.Length > 4 ? args[4] : "aceito")}", ok == (args.Length <= 4 || args[4] != "recusado"), ok ? "aceito" : "recusado");
             break;
+        case var sw when sw.StartsWith("sw-", StringComparison.Ordinal):
+            // T09.3.8: troca de backend (cutover para o LLDAP, restauração e rollback para o file).
+            await new SwitchValidation(http, env, report).Run(mode);
+            break;
+        case var cv when cv.StartsWith("cv-", StringComparison.Ordinal):
+            // T09.3.7: Authelia + LLDAP pelo compose preparado, com a configuração real.
+            await new ComposeValidation(http, env, report).Run(mode, args.Skip(1).ToArray());
+            break;
         default:
-            throw new ArgumentException(mode);
+            // T09.3.5: modos de resiliência e recuperação.
+            await new Resilience(http, env, report).Run(mode, args.Skip(1).ToArray());
+            break;
     }
 }
 catch (Exception e)
@@ -74,13 +84,19 @@ internal sealed class LabEnv
     public string ClientSecret { get; } = Get("CLIENT_SECRET");
     public string AutheliaData { get; } = Get("AUTHELIA_DATA", "/authelia-data");
 
+    // T09.3.7: parâmetros para exercitar a configuração real (domínio e cliente OIDC); padrões = laboratório.
+    public string AuthHost { get; } = Get("AUTH_HOST", "auth.example.test");
+    public string OidcClientId { get; } = Get("OIDC_CLIENT_ID", "lab-app");
+    public string OidcRedirect { get; } = Get("OIDC_REDIRECT", "https://app.example.test/cb");
+    public bool OidcPkce { get; } = Get("OIDC_PKCE", "0") == "1";
+
     private static string Get(string name, string? fallback = null) =>
         Environment.GetEnvironmentVariable(name) ?? fallback ?? throw new InvalidOperationException($"{name} ausente");
 }
 
 internal static class Users
 {
-    public const string BaseDn = "dc=example,dc=test";
+    public static readonly string BaseDn = Environment.GetEnvironmentVariable("LAB_BASE_DN") ?? "dc=example,dc=test";
     public const string AlicePassword0 = "Lab-Alice-0";
     public static string PasswordOf(string user) => $"Lab-{user}-0";
 }
@@ -256,7 +272,7 @@ internal sealed class Scenarios(HttpClient http, LabEnv env, Report report)
                 {
                     r = await alice.ChangePassword(next);
                 }
-                catch (InvalidOperationException e) when (e.Message.StartsWith("elevação 403", StringComparison.Ordinal))
+                catch (InvalidOperationException e) when (e.Message.StartsWith("elevação 403", StringComparison.Ordinal) || e.Message.StartsWith("elevação (código) 403", StringComparison.Ordinal))
                 {
                     // A sessão da alice deixou de existir no Authelia: registra e entra de novo para seguir medindo.
                     sessionLost++;
@@ -454,6 +470,38 @@ internal sealed class LldapAdmin(LabEnv env)
     public async Task RemoveFromGroup(string user, string group) =>
         await Gql("mutation($u:String!,$g:Int!){removeUserFromGroup(userId:$u,groupId:$g){ok}}", new { u = user, g = await GroupId(group) });
 
+    /// <summary>Login do admin no LLDAP sem esperar (falha = senha do admin inválida ou LLDAP fora).</summary>
+    public async Task<bool> TryLogin()
+    {
+        try
+        {
+            var res = await _http.PostAsJsonAsync("/auth/simple/login", new { username = "admin", password = env.LldapAdminPassword });
+            if (res.IsSuccessStatusCode)
+            {
+                _token = (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+                return true;
+            }
+        }
+        catch (HttpRequestException)
+        {
+        }
+
+        return false;
+    }
+
+    /// <summary>Usuários com e-mail, nome e grupos, em ordem: base para comparar antes e depois da restauração.</summary>
+    public async Task<SortedDictionary<string, string>> Snapshot()
+    {
+        var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var u in (await Gql("{users{id email displayName groups{displayName}}}", null)).GetProperty("users").EnumerateArray())
+        {
+            var groups = u.GetProperty("groups").EnumerateArray().Select(g => g.GetProperty("displayName").GetString()).Order(StringComparer.Ordinal);
+            result[u.GetProperty("id").GetString()!] = $"{u.GetProperty("email").GetString()}|{u.GetProperty("displayName").GetString()}|{string.Join(",", groups)}";
+        }
+
+        return result;
+    }
+
     public async Task<List<string>> UserIds() =>
         (await Gql("{users{id}}", null)).GetProperty("users").EnumerateArray().Select(u => u.GetProperty("id").GetString()!).ToList();
 
@@ -592,6 +640,9 @@ internal sealed partial class Session(HttpClient http, LabEnv env, string userna
 
     public string Password { get; private set; } = password;
 
+    /// <summary>Cookie de sessão (para reaproveitar uma sessão aberta entre fases do ensaio).</summary>
+    public string? Cookie { get => _cookie; set => _cookie = value; }
+
     public Dictionary<string, string> LastHeaders { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public async Task Login()
@@ -658,31 +709,102 @@ internal sealed partial class Session(HttpClient http, LabEnv env, string userna
     }
 
     /// <summary>Fluxo authorization code do cliente OIDC fictício; devolve o claim sub do id_token.</summary>
-    public async Task<string> OidcSub()
+    public async Task<string> OidcSub() => SubOf((await OidcLogin("openid profile groups")).GetProperty("id_token").GetString()!);
+
+    /// <summary>Autorização (com a sessão atual) + troca do code; devolve a resposta do endpoint de token.</summary>
+    public async Task<JsonElement> OidcLogin(string scope)
     {
-        const string redirect = "https://app.example.test/cb";
-        var authorize = $"/api/oidc/authorization?client_id=lab-app&redirect_uri={Uri.EscapeDataString(redirect)}&response_type=code&scope=openid%20profile%20groups&state=lab-state-123456&nonce=lab-nonce-123456";
-        using var res = await Send(HttpMethod.Get, authorize, null);
-        var location = res.Headers.Location?.ToString() ?? "";
-        var code = Regex.Match(location, "[?&]code=([^&]+)").Groups[1].Value;
-        if (code.Length == 0)
+        // PKCE S256 quando o cliente exige (T09.3.7: homeautomation-panel com require_pkce).
+        var verifier = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var challenge = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(Encoding.ASCII.GetBytes(verifier))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var pkce = env.OidcPkce ? $"&code_challenge={challenge}&code_challenge_method=S256" : "";
+        var path = $"/api/oidc/authorization?client_id={env.OidcClientId}&redirect_uri={Uri.EscapeDataString(env.OidcRedirect)}&response_type=code&response_mode=query&scope={Uri.EscapeDataString(scope)}&state=lab-state-123456&nonce=lab-nonce-123456{pkce}";
+        var code = "";
+        for (var hop = 0; hop < 3 && code.Length == 0; hop++)
         {
-            throw new InvalidOperationException($"autorização OIDC sem code: {(int)res.StatusCode} {location} {await res.Content.ReadAsStringAsync()}");
+            using var res = await Send(HttpMethod.Get, path, null);
+            var location = res.Headers.Location?.ToString() ?? "";
+            code = Regex.Match(location, "[?&]code=([^&]+)").Groups[1].Value;
+            var flow = Regex.Match(location, "/consent/openid/decision\\?.*flow_id=([^&]+)").Groups[1].Value;
+            if (code.Length > 0)
+            {
+                break;
+            }
+
+            if (flow.Length == 0)
+            {
+                throw new InvalidOperationException($"autorização OIDC sem code: {(int)res.StatusCode} {location}");
+            }
+
+            // offline_access exige consentimento explícito mesmo com consent_mode implicit: aceita como o portal.
+            using var consent = await Send(HttpMethod.Post, "/api/oidc/consent",
+                new { flow_id = flow, client_id = env.OidcClientId, consent = true, pre_configure = false, claims = Array.Empty<string>() });
+            var body = await consent.Content.ReadFromJsonAsync<JsonElement>();
+            var next = body.GetProperty("data").GetProperty("redirect_uri").GetString()!;
+            path = new Uri(next).PathAndQuery;
         }
 
-        using var tokenReq = Request(HttpMethod.Post, "/api/oidc/token", null);
-        tokenReq.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+        if (code.Length == 0)
+        {
+            throw new InvalidOperationException("autorização OIDC sem code após consentimento");
+        }
+
+        var form = new Dictionary<string, string>
         {
             ["grant_type"] = "authorization_code",
             ["code"] = Uri.UnescapeDataString(code),
-            ["redirect_uri"] = redirect,
-            ["client_id"] = "lab-app",
-            ["client_secret"] = env.ClientSecret,
-        });
+            ["redirect_uri"] = env.OidcRedirect,
+        };
+        if (env.OidcPkce)
+        {
+            form["code_verifier"] = verifier;
+        }
+
+        return await Token(form);
+    }
+
+    /// <summary>Endpoint de token com as credenciais do cliente (sem cookie de sessão).</summary>
+    public async Task<JsonElement> Token(Dictionary<string, string> form)
+    {
+        form["client_id"] = env.OidcClientId;
+        form["client_secret"] = env.ClientSecret;
+        using var tokenReq = Request(HttpMethod.Post, "/api/oidc/token", null);
+        tokenReq.Content = new FormUrlEncodedContent(form);
         tokenReq.Headers.Remove("Cookie");
         using var tokenRes = await http.SendAsync(tokenReq);
-        var token = await tokenRes.Content.ReadFromJsonAsync<JsonElement>();
-        var idToken = token.GetProperty("id_token").GetString()!;
+        var body = await tokenRes.Content.ReadAsStringAsync();
+        if (!tokenRes.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"token {(int)tokenRes.StatusCode}: {body}");
+        }
+
+        return JsonDocument.Parse(body).RootElement.Clone();
+    }
+
+    /// <summary>GET autenticado pela sessão; devolve o JSON.</summary>
+    public async Task<JsonElement> GetJson(string path)
+    {
+        using var res = await Send(HttpMethod.Get, path, null);
+        var body = await res.Content.ReadAsStringAsync();
+        if (!res.IsSuccessStatusCode || body.Length == 0)
+        {
+            throw new InvalidOperationException($"GET {path}: {(int)res.StatusCode} corpo={body.Length} bytes {res.Content.Headers.ContentType}");
+        }
+
+        return JsonDocument.Parse(body).RootElement.Clone();
+    }
+
+    public async Task<int> UserInfo(string accessToken)
+    {
+        using var req = Request(HttpMethod.Get, "/api/oidc/userinfo", null);
+        req.Headers.Remove("Cookie");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var res = await http.SendAsync(req);
+        return (int)res.StatusCode;
+    }
+
+    public static string SubOf(string idToken)
+    {
         var payload = idToken.Split('.')[1].Replace('-', '+').Replace('_', '/');
         payload = payload.PadRight(payload.Length + ((4 - (payload.Length % 4)) % 4), '=');
         return JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(payload))).RootElement.GetProperty("sub").GetString()!;
@@ -710,9 +832,9 @@ internal sealed partial class Session(HttpClient http, LabEnv env, string userna
     private HttpRequestMessage Request(HttpMethod method, string path, object? body)
     {
         var req = new HttpRequestMessage(method, path);
-        req.Headers.Host = "auth.example.test";
+        req.Headers.Host = env.AuthHost;
         req.Headers.Add("X-Forwarded-Proto", "https");
-        req.Headers.Add("X-Forwarded-Host", "auth.example.test");
+        req.Headers.Add("X-Forwarded-Host", env.AuthHost);
         req.Headers.Add("X-Forwarded-For", "192.0.2.10");
         if (_cookie is not null)
         {

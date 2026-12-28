@@ -1,0 +1,10 @@
+# /etc/sudoers.d/deploy-accessgateway (root:root 0440) — T09.10.3. Restrito a UM contrato e aos modos conhecidos; sem shell, sem comandos genéricos.
+# Os argumentos livres (SHA/alvo) são validados pelo próprio contrato (SHA de 40 hex; alvo api+bff|api|bff).
+Cmnd_Alias AGW_DEPLOY = /usr/local/sbin/deploy-accessgateway --protocol-version, \
+                        /usr/local/sbin/deploy-accessgateway --health, \
+                        /usr/local/sbin/deploy-accessgateway --status, \
+                        /usr/local/sbin/deploy-accessgateway --diagnose, \
+                        /usr/local/sbin/deploy-accessgateway --plan *, \
+                        /usr/local/sbin/deploy-accessgateway --preflight *, \
+                        /usr/local/sbin/deploy-accessgateway --apply *
+deploy ALL=(root) NOPASSWD: AGW_DEPLOY

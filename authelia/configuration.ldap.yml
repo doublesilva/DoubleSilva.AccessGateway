@@ -1,0 +1,283 @@
+# AccessGateway — Authelia (Green) com backend LDAP (LLDAP). PREPARADO para o cutover (T09.3.7); NÃO usado pela
+# Green atual, que continua com authelia/configuration.yml (backend file).
+#
+# Igual a authelia/configuration.yml em tudo, exceto o bloco authentication_backend (garantido por
+# tests/tools/authelia_ldap_parity.py): OIDC, controle de acesso, sessão, storage e segundo fator ficam idênticos.
+# Usado só com compose.lldap.yml (--profile lldap), que monta este arquivo em /config/configuration.yml, injeta a
+# senha da conta de serviço por arquivo e faz o Authelia esperar o LLDAP saudável.
+# Requer X_AUTHELIA_CONFIG_FILTERS=template. Nenhum segredo neste arquivo.
+
+theme: auto
+
+server:
+  address: 'tcp://0.0.0.0:9091/'
+
+log:
+  level: info
+
+authentication_backend:
+  password_reset:
+    disable: true
+
+  # Grupos e desativação valem na próxima requisição de cada sessão (T09.3.4). Custo: uma consulta LDAP por
+  # requisição protegida, limitada pelo timeout abaixo quando o LLDAP não responde (T09.3.7).
+  refresh_interval: 'always'
+
+  ldap:
+    implementation: 'lldap'
+    address: 'ldap://lldap:3890'
+    # Padrão 5s. Medido na T09.3.7: operações normais levam milissegundos; com o LLDAP congelado, o timeout é o
+    # tempo de espera de cada requisição protegida.
+    timeout: '2s'
+    base_dn: 'dc=home,dc=doublesilva,dc=com'
+    # O LLDAP não tem atributo de conta desativada: desativar = entrar no grupo gateway-disabled.
+    # Contas técnicas (authelia, a do AccessGateway API) ficam no grupo service-accounts e NÃO fazem login interativo
+    # nem obtêm token OIDC (T09.3.9b.2). ATENÇÃO: se o grupo não existir no LLDAP o filtro não bloqueia ninguém
+    # (falha aberta): crie o grupo e a associação ANTES do cutover (docs/T09.3.9b.2-isolamento-contas-tecnicas.md).
+    # O bind do próprio Authelia usa o DN fixo de "user:" abaixo e não passa por este filtro.
+    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(objectClass=person)(!(memberOf=cn=gateway-disabled,ou=groups,dc=home,dc=doublesilva,dc=com))(!(memberOf=cn=service-accounts,ou=groups,dc=home,dc=doublesilva,dc=com)))'
+    # Conta de serviço em lldap_password_manager (troca nativa de senha por Password Modify, T09.3.4).
+    # Senha: AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE=/secrets/LDAP_PASSWORD (compose.lldap.yml).
+    user: 'uid=authelia,ou=people,dc=home,dc=doublesilva,dc=com'
+
+access_control:
+  default_policy: deny
+
+  rules:
+    - domain:
+        - 'admin.home.doublesilva.com'
+        - 'kuma.home.doublesilva.com'
+        - 'netdata.home.doublesilva.com'
+        - 'adguard.home.doublesilva.com'
+        - 'portainer.home.doublesilva.com'
+        - 'jarvis.home.doublesilva.com'
+      subject:
+        - 'group:home-admin'
+      policy: one_factor
+
+    - domain:
+        - 'panel.home.doublesilva.com'
+        - 'frigate.home.doublesilva.com'
+      subject:
+        - 'group:home-admin'
+        - 'group:home-user'
+      policy: one_factor
+
+session:
+  name: authelia_session
+
+  cookies:
+    - domain: 'home.doublesilva.com'
+      authelia_url: 'https://auth.home.doublesilva.com'
+      default_redirection_url: 'https://admin.home.doublesilva.com'
+
+storage:
+  local:
+    path: '/data/db.sqlite3'
+
+# E-mails do Authelia (código de confirmação da troca de senha). SMTP só com GATEWAY_SMTP_ADDRESS no arquivo de ambiente;
+# sem ela, o código vai para o arquivo de sempre. Os comentários com if/else/end dentro do bloco são do filtro de template: não remover.
+# Senha em /secrets/SMTP_PASSWORD. Ativação e volta: docs/T10.1-smtp-e-portal.md.
+notifier:
+  # {{ if env "GATEWAY_SMTP_ADDRESS" }}
+  smtp:
+    address: '{{ env "GATEWAY_SMTP_ADDRESS" }}'
+    username: '{{ env "GATEWAY_SMTP_USERNAME" }}'
+    password: '{{ secret "/secrets/SMTP_PASSWORD" | replace "'" "''" }}'
+    sender: '{{ env "GATEWAY_SMTP_SENDER" }}'
+    subject: '[Access Gateway] {title}'
+  # O provedor fora do ar não pode impedir o Authelia de subir: isso derrubaria o login de todos os aplicativos.
+  disable_startup_check: true
+  # {{ else }}
+  filesystem:
+    filename: '/data/notification.txt'
+  # {{ end }}
+
+identity_providers:
+  oidc:
+    hmac_secret: '{{ secret "/secrets/oidc/hmac_secret" }}'
+
+    jwks:
+      - algorithm: 'RS256'
+        use: 'sig'
+        key: {{ secret "/secrets/oidc/jwks-rsa.key" | mindent 10 "|" | msquote }}
+
+    claims_policies:
+      homeautomation:
+        access_token:
+          - 'groups'
+      # AccessGateway (T09.10.6): groups no access token do BFF administrativo.
+      accessgateway:
+        access_token:
+          - 'groups'
+
+    clients:
+      - client_id: 'homeautomation-panel'
+        client_name: 'Home Automation Panel'
+        client_secret: '{{ secret "/secrets/oidc/clients/homeautomation-panel.digest" }}'
+
+        public: false
+
+        authorization_policy: 'one_factor'
+
+        redirect_uris:
+          - 'https://panel.home.doublesilva.com/signin-oidc'
+
+        scopes:
+          - 'openid'
+          - 'profile'
+          - 'email'
+          - 'groups'
+
+        grant_types:
+          - 'authorization_code'
+
+        response_types:
+          - 'code'
+
+        response_modes:
+          - 'form_post'
+          - 'query'
+
+        token_endpoint_auth_method: 'client_secret_post'
+        pushed_authorization_request_endpoint_auth_method: 'client_secret_post'
+
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+
+        claims_policy: 'homeautomation'
+
+        audience:
+          - 'homeautomation-api'
+
+        requested_audience_mode: 'implicit'
+
+        access_token_signed_response_alg: 'RS256'
+
+        id_token_signed_response_alg: 'RS256'
+
+        consent_mode: 'pre-configured'
+        pre_configured_consent_duration: '1 year'
+
+      - client_id: 'homeautomation-outhome'
+        client_name: 'Home Automation OutHome'
+        client_secret: '{{ secret "/secrets/oidc/clients/homeautomation-outhome.digest" }}'
+
+        public: false
+        authorization_policy: 'one_factor'
+
+        redirect_uris:
+          - 'https://casa.home/signin-oidc'
+
+        scopes:
+          - 'openid'
+          - 'profile'
+          - 'email'
+          - 'groups'
+
+        grant_types:
+          - 'authorization_code'
+
+        response_types:
+          - 'code'
+
+        response_modes:
+          - 'form_post'
+          - 'query'
+
+        token_endpoint_auth_method: 'client_secret_post'
+        pushed_authorization_request_endpoint_auth_method: 'client_secret_post'
+
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+
+        claims_policy: 'homeautomation'
+
+        audience:
+          - 'homeautomation-api'
+
+        requested_audience_mode: 'implicit'
+
+        access_token_signed_response_alg: 'RS256'
+        id_token_signed_response_alg: 'RS256'
+
+        consent_mode: 'pre-configured'
+        pre_configured_consent_duration: '1 year'
+
+      - client_id: 'jarvis-home'
+        client_name: 'Jarvis Home'
+        client_secret: '{{ secret "/secrets/oidc/clients/jarvis-home.digest" }}'
+        public: false
+        scopes:
+          - 'homeautomation.mcp.read'
+        audience:
+          - 'homeautomation-api'
+        grant_types:
+          - 'client_credentials'
+        requested_audience_mode: 'explicit'
+        access_token_signed_response_alg: 'RS256'
+        token_endpoint_auth_method: 'client_secret_basic'
+
+      - client_id: 'saldo360'
+        client_name: 'Saldo360'
+        # Digest do segredo exclusivo (texto puro só na API do Saldo360).
+        client_secret: '{{ secret "/secrets/oidc/clients/saldo360.digest" }}'
+        public: false
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        # Desenvolvimento (localhost) e produção (saldo360.home, servido pelo Caddy da Green).
+        redirect_uris:
+          - 'http://localhost:5173/signin-oidc'
+          - 'https://saldo360.home.doublesilva.com/signin-oidc'
+        scopes:
+          - 'openid'
+          - 'profile'
+          - 'email'
+        grant_types:
+          - 'authorization_code'
+        response_types:
+          - 'code'
+        response_modes:
+          - 'query'
+        token_endpoint_auth_method: 'client_secret_post'
+        pushed_authorization_request_endpoint_auth_method: 'client_secret_post'
+        userinfo_signed_response_alg: 'none'
+        # AccessGateway (T09.10.8): audience do perfil compartilhado; access token JWT (RS256) para o Saldo360 consultar GET /api/me do usuário que fez login.
+        audience:
+          - 'accessgateway-profile'
+        requested_audience_mode: 'implicit'
+        access_token_signed_response_alg: 'RS256'
+
+      # AccessGateway (T09.10.6): cliente confidencial do BFF do portal administrativo (digest em /secrets/oidc/clients).
+      - client_id: 'gateway-admin-bff'
+        client_name: 'AccessGateway Admin Portal (BFF)'
+        client_secret: '{{ secret "/secrets/oidc/clients/gateway-admin-bff.digest" }}'
+        public: false
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'https://gateway.home.doublesilva.com/bff/callback'
+        scopes:
+          - 'openid'
+          - 'profile'
+          - 'email'
+          - 'groups'
+        grant_types:
+          - 'authorization_code'
+        response_types:
+          - 'code'
+        response_modes:
+          - 'query'
+        token_endpoint_auth_method: 'client_secret_post'
+        pushed_authorization_request_endpoint_auth_method: 'client_secret_post'
+        claims_policy: 'accessgateway'
+        audience:
+          - 'accessgateway-admin-api'
+          - 'accessgateway-profile' # T09.10.8: GET /api/me (Meu Perfil) com o mesmo token do portal
+        requested_audience_mode: 'implicit'
+        access_token_signed_response_alg: 'RS256'
+        id_token_signed_response_alg: 'RS256'

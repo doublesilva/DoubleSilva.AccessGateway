@@ -1,0 +1,58 @@
+# AccessGateway — overlay PREPARADO do transporte TLS do LLDAP (T09.4.8). NÃO usado pela Green atual: o deploy normal usa só compose.yml.
+#
+# Uso futuro (somente com autorização; ver docs/T09.4.8-infra-tls.md):
+#   docker compose --env-file /srv/accessgateway/accessgateway.env -f compose.yml -f compose.lldap-tls.yml \
+#     --profile lldap --profile lldap-tls up -d --wait
+#
+#   - LLDAP: LDAPS nativo na 6360 (certificado de /secrets/tls, já dentro do mount somente leitura secrets/lldap). A porta LDAP 3890
+#     (Authelia) e a HTTP 17170 NÃO são alteradas; nenhuma porta é publicada.
+#   - lldap-tls-proxy: Caddy restrito (infra/lldap-tls/Caddyfile) no namespace de rede do LLDAP, uid 1000 (lê a mesma chave 400 do LLDAP),
+#     rootfs somente leitura, só NET_BIND_SERVICE (exigida pelo binário), escuta em 8443 (sem privilégio). Nomes internos estáveis: "lldap" e "lldap-gql".
+# Pré-requisito: ${GATEWAY_ROOT}/secrets/lldap/tls/{cert.pem,key.pem,ca.pem} (dono 1000:1000; chave 400); verifique com
+#   scripts/lldap-tls-check.sh certs   e   scripts/lldap-tls-check.sh files
+
+services:
+  lldap:
+    environment:
+      LLDAP_LDAPS_OPTIONS__ENABLED: "true"
+      LLDAP_LDAPS_OPTIONS__PORT: "6360"
+      LLDAP_LDAPS_OPTIONS__CERT_FILE: /secrets/tls/cert.pem
+      LLDAP_LDAPS_OPTIONS__KEY_FILE: /secrets/tls/key.pem
+    networks:
+      default:
+        aliases: [lldap, lldap-gql]
+
+  lldap-tls-proxy:
+    image: caddy@sha256:14a9c00d4e833ebc2b65d36515b37bde3b73f0b323a2663aaafc88953d8c4e3f # 2.11.4, a mesma imagem do Caddy da Green
+    container_name: accessgateway-lldap-tls-proxy
+    profiles: ["lldap-tls"]
+    restart: unless-stopped
+    network_mode: "service:lldap"
+    user: "1000:1000"
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile"]
+    environment:
+      TZ: America/Sao_Paulo
+      XDG_CONFIG_HOME: /tmp/caddy-config
+      XDG_DATA_HOME: /tmp/caddy-data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]   # o binário do Caddy tem a capacidade como file capability (setcap): sem ela no bounding set o exec falha (medido na T09.4.8)
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      lldap:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ./infra/lldap-tls/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GATEWAY_ROOT:-/srv/accessgateway}/secrets/lldap/tls
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false

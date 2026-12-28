@@ -1,0 +1,64 @@
+# T09.3.9b.2 — Authelia 4.39.28 + LLDAP 0.6.3, SÓ no laboratório descartável: o users_filter vem do run.sh
+# (__USERS_FILTER__ = o de authelia/configuration.ldap.yml, com o domínio do laboratório).
+server:
+  address: 'tcp://0.0.0.0:9091/'
+  endpoints:
+    rate_limits:
+      session_elevation_start:
+        enable: false
+      session_elevation_finish:
+        enable: false
+
+log:
+  level: debug
+
+access_control:
+  default_policy: one_factor
+
+session:
+  cookies:
+    - domain: 'example.test'
+      authelia_url: 'https://auth.example.test'
+
+regulation:
+  max_retries: 1000
+
+storage:
+  local:
+    path: '/data/db.sqlite3'
+
+notifier:
+  filesystem:
+    filename: '/data/notification.txt'
+
+authentication_backend:
+  password_reset:
+    disable: true
+  refresh_interval: 'always'
+  ldap:
+    implementation: 'lldap'
+    address: 'ldap://lldap:3890'
+    timeout: '2s'
+    base_dn: 'dc=example,dc=test'
+    users_filter: '__USERS_FILTER__'
+    user: 'uid=authelia,ou=people,dc=example,dc=test'
+
+identity_providers:
+  oidc:
+    jwks:
+      - algorithm: 'RS256'
+        use: 'sig'
+        key: {{ secret "/secrets/jwks.key" | mindent 10 "|" | msquote }}
+    clients:
+      - client_id: 'app'
+        client_name: 'App'
+        client_secret: '{{ secret "/secrets/client.digest" }}'
+        public: false
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        redirect_uris:
+          - 'https://app.example.test/cb'
+        scopes: ['openid', 'profile', 'email', 'groups']
+        grant_types: ['authorization_code']
+        response_types: ['code']
+        token_endpoint_auth_method: 'client_secret_post'

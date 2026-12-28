@@ -9,7 +9,7 @@
 # Recusa instalar sobre um backup.conf desconhecido (sha256 diferente da versão anterior conhecida do repositório).
 set -Eeuo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SRC="$HERE/backup.conf"
+SRC="${BACKUP_CONF_SRC:-$HERE/backup.conf}"   # BACKUP_CONF_SRC: variante só-LLDAP (T09.3.9a.5)
 DST=${BACKUP_CONF_DST:-/etc/home-server-backup/backup.conf}
 KNOWN_PREVIOUS=4654b8384aecb09b344556412bceb9a98912697519a8359172d946a4c8469d78 # gitleaks:allow (backup.conf da T07.5.1, com a Blue)
 

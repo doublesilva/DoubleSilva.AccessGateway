@@ -1,0 +1,15 @@
+# Imagem de EXECUÇÃO da futura API AccessGateway (T09.4.8): ASP.NET 10 + libldap2 + CA por arquivo. PREPARADA, NÃO CONSTRUÍDA em produção.
+# Base fixada por digest (mcr.microsoft.com/dotnet/aspnet:10.0, Ubuntu 24.04, .NET 10.0.13 na homologação).
+#   docker build -f infra/lldap-tls/Dockerfile.api-runtime -t accessgateway-api-runtime:base .
+FROM mcr.microsoft.com/dotnet/aspnet@sha256:d5633778c754e89a386882eddf8dbee6942447a8a4b8267c19cf1e1158d0b0ac
+# libldap2: a libldap nativa do OpenLDAP usada pelo System.DirectoryServices.Protocols (LDAPS e Password Modify). Sem ela, o LDAPS falha
+# fechado com erro de implantação. Sem ca-certificates extra: a confiança vem de UM arquivo de CA (abaixo).
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends libldap2 \
+ && rm -rf /var/lib/apt/lists/*
+# A CA PÚBLICA do LLDAP é montada (somente leitura) nesse caminho. LDAPTLS_CACERT vale para a libldap (LDAPS) e SSL_CERT_FILE para o .NET (HTTPS):
+# o cliente confia SOMENTE nessa CA. Nunca definir LDAPTLS_REQCERT=never. O SAN estrito é aplicado pela biblioteca AccessGateway.Lldap (T09.4.7).
+ENV LDAPTLS_CACERT=/etc/accessgateway/tls/lldap-ca.pem \
+    SSL_CERT_FILE=/etc/accessgateway/tls/lldap-ca.pem
+# O usuário não privilegiado "app" da imagem base é mantido.
+USER app

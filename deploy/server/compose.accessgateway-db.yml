@@ -1,0 +1,66 @@
+# T09.10.4 — PostgreSQL EXCLUSIVO do AccessGateway (instância própria; nunca o PostgreSQL do Saldo360). Projeto compose "accessgateway-db",
+# instalado em /etc/accessgateway/db/compose.yml e operado por deploy/server/provision-postgres.sh. NÃO faz parte do compose de API/BFF.
+# Segurança: porta publicada SOMENTE em loopback; pg_hba restritivo (arquivo montado somente leitura); o superusuário de bootstrap só entra pelo
+# socket local do contêiner (docker exec, root do host) e é rejeitado por TCP; segredos em arquivos (nunca em variáveis com valor).
+# Esta rede é a DONA de accessgateway_app: o compose de API/BFF a referencia como externa (suba este projeto antes).
+name: accessgateway-db
+
+services:
+  accessgateway-postgres:
+    image: ${AGW_PG_IMAGE:-postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24}
+    container_name: ${AGW_DB_CONTAINER:-accessgateway-postgres}
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - listen_addresses=*
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+      - -c
+      - log_statement=none
+      # Nunca registrar o texto de comandos com erro (poderia conter segredo em ALTER ROLE ... PASSWORD).
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - max_connections=50
+      - -c
+      - shared_buffers=128MB
+    environment:
+      POSTGRES_USER: agw_admin
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg-admin.pw
+      POSTGRES_INITDB_ARGS: "--auth-local=trust --auth-host=reject --data-checksums --encoding=UTF8"
+    ports: ["127.0.0.1:${AGW_DB_PORT:-5710}:5432"]
+    volumes:
+      - accessgateway_pgdata:/var/lib/postgresql/data
+      - ${AGW_DB_ETC:-/etc/accessgateway/db}/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ${AGW_DB_ETC:-/etc/accessgateway/db}/pg-admin.pw:/run/secrets/pg-admin.pw:ro
+    networks:
+      app:
+        aliases: [accessgateway-postgres]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agw_admin -d postgres -q"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+volumes:
+  accessgateway_pgdata:
+    name: ${AGW_DB_VOLUME:-accessgateway_pgdata}
+
+networks:
+  app:
+    name: ${AGW_APP_NETWORK:-accessgateway_app}

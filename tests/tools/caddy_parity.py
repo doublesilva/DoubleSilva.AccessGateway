@@ -15,6 +15,8 @@ Normalizações (as únicas diferenças permitidas entre Blue e Green):
     /config/public-certs na Green desde a T07.4 e /config/casa-dashboard na Blue);
   - hosts declarados com --diverge-host HOST (ex.: kuma.home, T07.6.1) têm a rota de nível superior removida dos
     DOIS lados antes da comparação (precisa existir na Green); o conteúdo desses hosts é testado à parte;
+  - políticas TLS (apps.tls.automation.policies[].subjects): a ordem dos domínios é irrelevante e os hosts de --diverge-host são ignorados nos dois lados; qualquer
+    outro domínio removido/trocado, emissor, política ou certificado diferente continua sendo diferença;
   - nomes de grupos ("group18") são renumerados pela ordem de aparição (a rota extra desloca a numeração).
 Sai com código 0 se forem equivalentes; caso contrário imprime as diferenças e sai com 1.
 """
@@ -91,6 +93,26 @@ def remove_hosts(config, hosts):
     return found
 
 
+def normalize_tls_subjects(config, authorized):
+    """Políticas TLS (apps.tls.automation.policies[].subjects): a ordem dos domínios é irrelevante (conjunto) e os domínios AUTORIZADOS (--diverge-host) são
+    ignorados nos dois lados. Só isso: remover/trocar qualquer outro domínio, mudar emissor, política ou certificado continua sendo diferença. Uma política cujos
+    domínios são todos autorizados (política só do host novo) é descartada; as demais propriedades das políticas e todas as outras listas seguem comparadas por posição."""
+    policies = config.get("apps", {}).get("tls", {}).get("automation", {}).get("policies")
+    if not isinstance(policies, list):
+        return config
+    kept = []
+    for policy in policies:
+        subjects = policy.get("subjects") if isinstance(policy, dict) else None
+        if isinstance(subjects, list) and all(isinstance(s, str) for s in subjects):
+            rest = sorted(s for s in subjects if s not in authorized)
+            if subjects and not rest:
+                continue
+            policy = {**policy, "subjects": rest}
+        kept.append(policy)
+    config["apps"]["tls"]["automation"]["policies"] = kept
+    return config
+
+
 def renumber_groups(node, mapping=None):
     mapping = {} if mapping is None else mapping
     if isinstance(node, dict):
@@ -161,6 +183,7 @@ def main():
     if found != diverge:
         print(f"DIFERENTE: hosts divergentes declarados ausentes da Green: {sorted(diverge - found)}")
         return 1
+    blue, green = normalize_tls_subjects(blue, diverge), normalize_tls_subjects(green, diverge)
     blue, green = renumber_groups(blue), renumber_groups(green)
 
     problems = list(diff(blue, green))

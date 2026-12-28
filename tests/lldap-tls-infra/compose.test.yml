@@ -1,0 +1,17 @@
+# Override SOMENTE para tests/lldap-tls-infra/run.sh, aplicado sobre compose.yml + compose.lldap-tls.yml REAIS:
+# projeto e contêineres próprios (nunca accessgateway-*), rede interna sem saída. Nada mais é alterado (portas, caps, mounts, usuário...).
+name: agtlsinfra
+
+services:
+  lldap:
+    container_name: agtlsinfra-lldap
+    networks:
+      default:
+        aliases: [lldap-bad]   # nome FORA do SAN, só para provar a recusa
+  lldap-tls-proxy:
+    container_name: agtlsinfra-proxy
+
+networks:
+  default:
+    name: agtlsinfra_net
+    internal: true

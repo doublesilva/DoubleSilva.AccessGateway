@@ -10,10 +10,13 @@
 #   5. authelia validate-config com segredos fictícios;
 #   6. docker compose config nos dois modos;
 #   7. teste de consistência do snapshot SQLite sob escrita concorrente;
-#   8. shellcheck dos scripts e varredura de segredos (gitleaks).
+#   8. shellcheck dos scripts e varredura de segredos (gitleaks);
+#   9. LLDAP no perfil "lldap" (T09.3.6): compose real, backup, restauração isolada e fail-closed da seed;
+#  10. Authelia + LLDAP pelo compose (T09.3.7): overlay compose.lldap.yml com a configuração real de cutover.
+#  11. Monitoramento do LLDAP e migração file -> LLDAP com rollback (T09.3.8).
 #
 # Uso: scripts/validate-local.sh            (todas)
-#      scripts/validate-local.sh caddy authelia compose snapshot ca e2e cutover smoke status publicca recreate deployha cacopies coverage cadistribute kuma kumaauth restoredrill lint
+#      scripts/validate-local.sh caddy authelia compose snapshot ca e2e cutover smoke status publicca recreate deployha cacopies coverage cadistribute kuma kumaauth restoredrill lldap authelialdap lldapmonitor backendswitch lint
 set -Eeuo pipefail
 
 export MSYS_NO_PATHCONV=1
@@ -125,11 +128,25 @@ EOF
   local digest
   digest=$(docker run --rm --network none "$AUTHELIA_IMAGE" authelia crypto hash generate pbkdf2 --variant sha512 --password ficticio-somente-teste \
     | sed -n 's/^Digest: //p')
-  for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360; do printf '%s' "$digest" > "$d/oidc/clients/$c.digest"; done
+  for c in homeautomation-panel homeautomation-outhome jarvis-home saldo360 gateway-admin-bff; do printf '%s' "$digest" > "$d/oidc/clients/$c.digest"; done
   local hash
   hash=$(docker run --rm --network none "$AUTHELIA_IMAGE" authelia crypto hash generate argon2 --password ficticio-somente-teste | sed -n 's/^Digest: //p')
   printf 'users:\n  teste:\n    disabled: false\n    displayname: "Teste"\n    password: "%s"\n    groups:\n      - "home-admin"\n' "$hash" \
     > "$TMP/data/users_database.yml"
+}
+
+authelia_smtp_validate() { # variante LDAP (a de produção) com o SMTP ligado por ambiente
+  docker run --rm --network none \
+    -v "$REPO/authelia/configuration.ldap.yml:/config/configuration.yml:ro" \
+    -v "$REPO/$TMP/secrets:/secrets:ro" -v "$REPO/$TMP/data:/data" \
+    -e X_AUTHELIA_CONFIG_FILTERS=template \
+    -e AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/secrets/JWT_SECRET \
+    -e AUTHELIA_SESSION_SECRET_FILE=/secrets/SESSION_SECRET \
+    -e AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/secrets/STORAGE_ENCRYPTION_KEY \
+    -e AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE=/secrets/LDAP_PASSWORD \
+    -e GATEWAY_SMTP_ADDRESS=submission://smtp.example.com:587 -e GATEWAY_SMTP_USERNAME=usuario@example.com \
+    -e "GATEWAY_SMTP_SENDER=Access Gateway <gateway@example.com>" \
+    "$AUTHELIA_IMAGE" authelia validate-config --config /config/configuration.yml
 }
 
 check_authelia() {
@@ -153,6 +170,37 @@ check_authelia() {
   else
     bad "authelia validate-config: $(tail -5 "$TMP/authelia.out")"
   fi
+
+  # T09.3.7: variante LDAP preparada para o cutover (não usada pela Green atual).
+  if py tests/tools/authelia_ldap_parity.py authelia/configuration.yml authelia/configuration.ldap.yml; then
+    ok "configuration.ldap.yml só difere no authentication_backend (OIDC, acesso, sessão e segundo fator idênticos)"
+  else
+    bad "configuration.ldap.yml diverge da configuração atual além do backend"
+  fi
+  printf %s ldap-ficticio-somente-teste > "$TMP/secrets/LDAP_PASSWORD"
+  if docker run --rm --network none \
+      -v "$REPO/authelia/configuration.ldap.yml:/config/configuration.yml:ro" \
+      -v "$REPO/$TMP/secrets:/secrets:ro" -v "$REPO/$TMP/data:/data" \
+      -e X_AUTHELIA_CONFIG_FILTERS=template \
+      -e AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/secrets/JWT_SECRET \
+      -e AUTHELIA_SESSION_SECRET_FILE=/secrets/SESSION_SECRET \
+      -e AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/secrets/STORAGE_ENCRYPTION_KEY \
+      -e AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE=/secrets/LDAP_PASSWORD \
+      "$AUTHELIA_IMAGE" authelia validate-config --config /config/configuration.yml > "$TMP/authelia-ldap.out" 2>&1; then
+    ok "authelia validate-config da variante LDAP (segredos fictícios)"
+  else
+    bad "authelia validate-config (LDAP): $(tail -5 "$TMP/authelia-ldap.out")"
+  fi
+
+  # T10.1: ramo SMTP do notificador, com senha contendo aspas, cifrão e barra; sem o arquivo da senha a configuração é recusada.
+  printf '%s\n' "fic'ticio\"\$x\\#: {" > "$TMP/secrets/SMTP_PASSWORD"
+  if authelia_smtp_validate > "$TMP/authelia-smtp.out" 2>&1; then
+    ok "authelia validate-config com SMTP ativo (senha fictícia com caracteres especiais)"
+  else
+    bad "authelia validate-config (SMTP): $(tail -5 "$TMP/authelia-smtp.out")"
+  fi
+  rm -f "$TMP/secrets/SMTP_PASSWORD"
+  if authelia_smtp_validate > /dev/null 2>&1; then bad "SMTP ativo sem SMTP_PASSWORD foi aceito"; else ok "SMTP ativo sem SMTP_PASSWORD é recusado"; fi
 }
 
 check_compose() {
@@ -176,6 +224,61 @@ check_compose() {
     ok "padrões sem arquivo de ambiente = modo preparação"
   else
     bad "padrões do compose sem arquivo de ambiente não são os da preparação"
+  fi
+  # T09.3.6: o LLDAP só existe no perfil "lldap" (a checagem acima já exige que ele não apareça no render normal).
+  docker compose --env-file env/prep.env.example -f compose.yml --profile lldap config --format json > "$TMP/compose-lldap.json" 2>/dev/null
+  if py tests/tools/compose_check.py "$TMP/compose-lldap.json" --expect-lldap; then
+    ok "perfil lldap: sem portas, unless-stopped, healthcheck, config ro, segredos só por arquivo, cap_drop ALL; fora do deploy normal"
+  else
+    bad "serviço lldap fora das regras"
+  fi
+  # T09.3.7: overlay do cutover (Authelia no LDAP, esperando o LLDAP saudável). Sem o perfil, o overlay é inválido.
+  docker compose --env-file env/prep.env.example -f compose.yml -f compose.lldap.yml --profile lldap config --format json > "$TMP/compose-cutover-ldap.json" 2>/dev/null
+  if py tests/tools/compose_check.py "$TMP/compose-cutover-ldap.json" --expect-lldap-cutover; then
+    ok "overlay compose.lldap.yml: configuration.ldap.yml (ro), senha LDAP por arquivo, depends_on lldap saudável"
+  else
+    bad "overlay compose.lldap.yml fora das regras"
+  fi
+  if docker compose -f compose.yml -f compose.lldap.yml config -q > /dev/null 2>&1; then
+    bad "overlay compose.lldap.yml aceito sem --profile lldap (Authelia dependeria de um LLDAP desligado)"
+  else
+    ok "overlay compose.lldap.yml recusado sem --profile lldap"
+  fi
+}
+
+check_authelialdap() {
+  step "Authelia + LLDAP pelo compose (T09.3.7): dependência, DN, login, senha, grupos, OIDC, timeout e falhas"
+  if tests/authelia-lldap/run.sh > "$TMP/authelialdap.out" 2>&1; then
+    ok "$(grep -c '\[PASS\]' .tmp/t09.3.7/harness.log) verificações do harness e $(grep -c '\[PASS\]' .tmp/t09.3.7/run.log) do script; $(tail -1 .tmp/t09.3.7/run.log | cut -c10-)"
+  else
+    bad "Authelia + LLDAP: $(grep -h -E '\[FAIL\]' .tmp/t09.3.7/run.log .tmp/t09.3.7/harness.log | head -5)"
+  fi
+}
+
+check_lldapmonitor() {
+  step "Monitoramento do LLDAP (T09.3.8): verificador independente do Authelia, docker/curl simulados"
+  if docker run --rm --network none -v "$REPO:/repo:ro" "$UBUNTU_IMAGE" bash /repo/tests/lldap-monitor/lldap-monitor-test.sh > "$TMP/lldapmonitor.out" 2>&1; then
+    ok "lldap-monitor: $(tail -1 "$TMP/lldapmonitor.out")"
+  else
+    bad "lldap-monitor: $(grep -E '^\[FAIL\]' "$TMP/lldapmonitor.out" | head -5)"
+  fi
+}
+
+check_backendswitch() {
+  step "Migração file -> LLDAP (T09.3.8): cutover, pré-flight, reversão automática, restauração e rollback com os scripts reais"
+  if tests/backend-switch/run.sh > "$TMP/backendswitch.out" 2>&1; then
+    ok "$(grep -c '\[PASS\]' .tmp/t09.3.8/run.log) verificações do script e $(grep -c '\[PASS\]' .tmp/t09.3.8/harness.log) do harness; $(tail -1 .tmp/t09.3.8/run.log | cut -c10-)"
+  else
+    bad "migração: $(grep -h -E '\[FAIL\]' .tmp/t09.3.8/run.log .tmp/t09.3.8/harness.log | head -5)"
+  fi
+}
+
+check_lldap() {
+  step "LLDAP (T09.3.6): compose real no perfil lldap, backup, restauração isolada, fail-closed da seed, provisionamento"
+  if tests/lldap/lldap-test.sh > "$TMP/lldap.out" 2>&1; then
+    ok "$(tail -1 "$TMP/lldap.out")"
+  else
+    bad "LLDAP: $(grep -E '^\[FAIL\]' "$TMP/lldap.out" | head -5) $(tail -1 "$TMP/lldap.out")"
   fi
 }
 
@@ -608,11 +711,12 @@ check_lint() {
       -x -P SCRIPTDIR -S warning scripts/*.sh scripts/lib/*.sh scripts/inventory/*.sh tests/ca/*.sh \
       tests/cutover/*.sh tests/cutover/stubs/* tests/smoke/*.sh tests/smoke/stubs/* infra/home-smoke-test/home-smoke-test infra/home-smoke-test/install.sh infra/home-smoke-test/smoke-paths.sh \
       tests/status-dashboard/*.sh tests/status-dashboard/stubs/* tests/public-ca/*.sh \
-      tests/caddy-recreate/*.sh tests/caddy-recreate/stubs/* tests/ca-copies/*.sh tests/backup-coverage/*.sh tests/ca-distribute/*.sh \
+      tests/caddy-recreate/*.sh tests/caddy-recreate/stubs/* tests/ca-copies/*.sh tests/backup-coverage/*.sh tests/ca-distribute/*.sh tests/lldap/*.sh tests/authelia-lldap/*.sh tests/backend-switch/*.sh tests/lldap-monitor/*.sh \
       infra/home-server-backup/install-conf.sh infra/uptime-kuma/kuma-ca-migrate.sh infra/uptime-kuma/kuma-auth.sh tests/uptime-kuma/*.sh tests/uptime-kuma/stubs/* \
-      infra/restore-drill/restore-drill.sh \
+      infra/restore-drill/restore-drill.sh infra/lldap-monitor/install.sh infra/lldap-monitor/lldap-health-push \
       tests/deploy-homeautomation/*.sh infra/deploy-homeautomation/install.sh \
       infra/accessgateway-status-sync/accessgateway-status-sync infra/accessgateway-status-sync/install.sh \
+      deploy/server/deploy-accessgateway deploy/server/install-deploy-infra.sh deploy/server/provision-postgres.sh deploy/server/prepare-app-config.sh deploy/server/check-caddy-candidate.sh deploy/server/accessgateway-db-dump deploy/server/pre-deploy/*.sh tests/pre-deploy/*.sh tests/caddy-route/*.sh tests/deploy-server/*.sh tests/postgres-provision/*.sh tests/app-config/*.sh \
       infra/home-server-backup/backup-home-server infra/home-server-backup/tests/*.sh \
       > "$TMP/shellcheck.out" 2>&1; then
     ok "shellcheck (scripts, infra e testes)"
@@ -641,7 +745,7 @@ check_lint() {
   fi
 }
 
-for section in "${@:-caddy authelia compose snapshot ca e2e cutover smoke status publicca recreate deployha cacopies coverage cadistribute kuma kumaauth restoredrill lint}"; do
+for section in "${@:-caddy authelia compose snapshot ca e2e cutover smoke status publicca recreate deployha cacopies coverage cadistribute kuma kumaauth restoredrill lldap authelialdap lldapmonitor backendswitch lint}"; do
   for s in $section; do "check_$s"; done
 done
 

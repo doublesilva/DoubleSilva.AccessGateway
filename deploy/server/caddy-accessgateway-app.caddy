@@ -1,0 +1,29 @@
+# CANDIDATO — site do portal/API do AccessGateway (T09.10.5). NÃO está em caddy/sites/: não é importado nem recarregado. Para ativar (tarefa própria, com autorização):
+# copiar para caddy/sites/accessgateway-app.caddy da release, validar (deploy/server/check-caddy-candidate.sh) e recarregar com scripts/caddy-reload.sh.
+# Sem forward_auth do Authelia: o BFF faz o próprio OIDC (como o Saldo360). O host depende do DNS curinga *.home.doublesilva.com -> 192.168.0.162 (AdGuard).
+gateway.home.doublesilva.com {
+	tls internal
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# ÚNICAS rotas que vão direto à API: aceitação pública do convite e definição da senha inicial (a API vê o IP real para o limite por origem).
+	# Todo o restante da API (administração, autorização, saúde) NÃO é exposto: só o BFF a alcança, pela rede privada.
+	@invites {
+		method POST
+		path /api/invitations/accept /api/invitations/set-password
+	}
+	handle @invites {
+		reverse_proxy 127.0.0.1:5700
+	}
+
+	# Portal React, /bff/* (login OIDC, sessão, logout, CSRF) e o encaminhamento administrativo fechado do BFF.
+	handle {
+		reverse_proxy 127.0.0.1:5800
+	}
+}

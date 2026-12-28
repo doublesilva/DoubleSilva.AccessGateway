@@ -1,0 +1,121 @@
+# T09.3.9b.1 — Authelia 4.39.28 + LLDAP 0.6.3, SÓ no laboratório descartável: prova o mapeamento LDAP → Authelia → OIDC
+# (atributos extras, claims personalizados, escopos, claims_policy). Domínio/usuários/segredos fictícios.
+server:
+  address: 'tcp://0.0.0.0:9091/'
+
+log:
+  level: debug
+
+access_control:
+  default_policy: one_factor
+
+session:
+  cookies:
+    - domain: 'example.test'
+      authelia_url: 'https://auth.example.test'
+
+regulation:
+  max_retries: 1000
+
+storage:
+  local:
+    path: '/data/db.sqlite3'
+
+notifier:
+  filesystem:
+    filename: '/data/notification.txt'
+
+authentication_backend:
+  password_reset:
+    disable: true
+  refresh_interval: 'always'
+  ldap:
+    implementation: 'lldap'
+    address: 'ldap://lldap:3890'
+    base_dn: 'dc=example,dc=test'
+    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(objectClass=person)(!(memberOf=cn=gateway-disabled,ou=groups,dc=example,dc=test)))'
+    user: 'uid=authelia,ou=people,dc=example,dc=test'
+    attributes:
+      # atributo LDAP do LLDAP → atributo padrão do Authelia que alimenta claims padrão
+      phone_number: 'phone'
+      # atributos "extras": nome no Authelia (chave) ← atributo LDAP (name); só viram claims via custom_claims
+      extra:
+        cpf:
+          name: 'cpf'
+          value_type: 'string'
+        roles-saldo360:
+          name: 'roles-saldo360'
+          multi_valued: true
+          value_type: 'string'
+        roles-homeautomation:
+          name: 'roles-homeautomation'
+          multi_valued: true
+          value_type: 'string'
+
+identity_providers:
+  oidc:
+    jwks:
+      - algorithm: 'RS256'
+        use: 'sig'
+        key: {{ secret "/secrets/jwks.key" | mindent 10 "|" | msquote }}
+    scopes:
+      cpf:
+        claims:
+          - 'cpf'
+      roles_saldo360:
+        claims:
+          - 'roles_saldo360'
+      roles_homeautomation:
+        claims:
+          - 'roles_homeautomation'
+    claims_policies:
+      completa:
+        id_token:
+          - 'email'
+          - 'email_verified'
+          - 'preferred_username'
+          - 'name'
+          - 'groups'
+          - 'phone_number'
+          - 'cpf'
+          - 'roles_saldo360'
+        custom_claims:
+          cpf:
+            attribute: 'cpf'
+          roles_saldo360:
+            attribute: 'roles-saldo360'
+          roles_homeautomation:
+            attribute: 'roles-homeautomation'
+      so_userinfo:
+        custom_claims:
+          roles_saldo360:
+            attribute: 'roles-saldo360'
+    clients:
+      # app-completa: pede tudo, claims no id_token (claims_policy) — mostra o pior caso de exposição
+      - client_id: 'app-completa'
+        client_name: 'App completa'
+        client_secret: '{{ secret "/secrets/client.digest" }}'
+        public: false
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        claims_policy: 'completa'
+        redirect_uris:
+          - 'https://app.example.test/cb'
+        scopes: ['openid', 'profile', 'email', 'groups', 'phone', 'cpf', 'roles_saldo360', 'roles_homeautomation']
+        grant_types: ['authorization_code']
+        response_types: ['code']
+        token_endpoint_auth_method: 'client_secret_post'
+      # app-minima: sem CPF e sem roles de outras aplicações; roles do próprio app só no UserInfo
+      - client_id: 'app-minima'
+        client_name: 'App mínima'
+        client_secret: '{{ secret "/secrets/client.digest" }}'
+        public: false
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        claims_policy: 'so_userinfo'
+        redirect_uris:
+          - 'https://min.example.test/cb'
+        scopes: ['openid', 'profile', 'email', 'roles_saldo360']
+        grant_types: ['authorization_code']
+        response_types: ['code']
+        token_endpoint_auth_method: 'client_secret_post'

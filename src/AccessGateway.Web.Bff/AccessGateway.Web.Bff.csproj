@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- T09.8.1: BFF de mesma origem do Portal Administrativo. Authorization Code + PKCE contra o Authelia, sessão por cookie HttpOnly (tokens só no servidor),
+       CSRF e encaminhamento autenticado de /api/admin/users à Admin API. Não referencia o domínio de identidades, o banco, o LDAP nem o worker. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>AccessGateway.Web.Bff</AssemblyName>
+    <RootNamespace>AccessGateway.Web.Bff</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.0" />
+  </ItemGroup>
+
+</Project>

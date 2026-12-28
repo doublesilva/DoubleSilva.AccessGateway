@@ -15,6 +15,41 @@ ALLOWED = {
     "    path: '/config/db.sqlite3'": "    path: '/data/db.sqlite3'",
     "    filename: '/config/notification.txt'": "    filename: '/data/notification.txt'",
 }
+# Linhas acrescentadas só na Green depois do cutover (a Blue, alvo de rollback, não as tem).
+GREEN_ONLY = {
+    "          - 'https://saldo360.home.doublesilva.com/signin-oidc'",   # Saldo360 em produção
+}
+# T09.10.8: audience do perfil compartilhado e access token JWT do cliente saldo360 (a Blue não tem). Removido como SEQUÊNCIA exata (nunca linha a linha: outros clientes
+# usam as mesmas chaves com outros valores).
+SALDO360_PROFILE = [
+    "        audience:",
+    "          - 'accessgateway-profile'",
+    "        requested_audience_mode: 'implicit'",
+    "        access_token_signed_response_alg: 'RS256'",
+]
+
+
+# T10.1: ramo SMTP do notificador, opcional por ambiente (a Blue só tem o de arquivo). Também só como sequência exata.
+SMTP_NOTIFIER = [
+    "  smtp:",
+    "    address: '{{ env \"GATEWAY_SMTP_ADDRESS\" }}'",
+    "    username: '{{ env \"GATEWAY_SMTP_USERNAME\" }}'",
+    "    password: '{{ secret \"/secrets/SMTP_PASSWORD\" | replace \"'\" \"''\" }}'",
+    "    sender: '{{ env \"GATEWAY_SMTP_SENDER\" }}'",
+    "    subject: '[Access Gateway] {title}'",
+    "  disable_startup_check: true",
+]
+
+
+def drop_sequence(green, sequence):
+    out, i = [], 0
+    while i < len(green):
+        if green[i : i + len(sequence)] == sequence:
+            i += len(sequence)
+            continue
+        out.append(green[i])
+        i += 1
+    return out
 SECRET = re.compile(r"^(\s*client_secret:).*$")
 
 
@@ -30,9 +65,27 @@ def normalize(path, allowed):
     return lines
 
 
+def drop_accessgateway(green):
+    """T09.10.6: remove os acréscimos exclusivos da Green para o BFF do AccessGateway (claims_policy 'accessgateway' e o cliente
+    'gateway-admin-bff', sempre no fim do arquivo). A Blue (alvo de rollback) não os tem; nada mais pode diferir."""
+    out, i = [], 0
+    while i < len(green):
+        if green[i] == "      accessgateway:":
+            i += 3  # nome da política + access_token + '- groups'
+            continue
+        if green[i] == "      - client_id: 'gateway-admin-bff'":
+            break  # o cliente é o último bloco do arquivo
+        out.append(green[i])
+        i += 1
+    return out
+
+
 def main():
     blue = normalize(sys.argv[1], ALLOWED)       # Blue com os caminhos já trocados pelos da Green
-    green = normalize(sys.argv[2], {})
+    green = [l for l in normalize(sys.argv[2], {}) if l not in GREEN_ONLY]
+    green = drop_sequence(green, SALDO360_PROFILE)
+    green = drop_sequence(green, SMTP_NOTIFIER)
+    green = drop_accessgateway(green)
     delta = list(difflib.unified_diff(blue, green, "blue", "green", lineterm="", n=1))
     if delta:
         print("DIFERENTE:")

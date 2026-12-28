@@ -1,0 +1,30 @@
+# AccessGateway — proxy HTTPS PRIVADO do GraphQL do LLDAP (T09.4.8). PREPARADO, NÃO ATIVO (profile "lldap-tls" de compose.lldap-tls.yml).
+#
+# Roda no MESMO namespace de rede do LLDAP (network_mode: service:lldap): o salto proxy → LLDAP é loopback (127.0.0.1:17170) e nunca
+# passa por uma rede. Nenhuma porta é publicada. Somente as duas rotas homologadas (T09.4.6) são encaminhadas; todo o resto é 403.
+# Corpo máximo 64 KB: acima disso o Caddy 2.11 rejeita a requisição e responde HTTP 502 (medido na T09.4.6; não chega ao LLDAP).
+# Sem access log (nenhum corpo, cabeçalho ou credencial é registrado). O certificado vem de /tls (somente leitura).
+{
+	auto_https off
+	admin unix//tmp/caddy-admin.sock
+	persist_config off
+}
+
+:8443 {
+	tls /tls/cert.pem /tls/key.pem
+
+	request_body {
+		max_size 64KB
+	}
+
+	@allowed {
+		method POST
+		path /auth/simple/login /api/graphql
+	}
+	handle @allowed {
+		reverse_proxy 127.0.0.1:17170
+	}
+	handle {
+		respond "forbidden" 403
+	}
+}

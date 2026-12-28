@@ -1,0 +1,12 @@
+[Unit]
+Description=Backup logico consistente do PostgreSQL do AccessGateway (T09.10.5, PREPARADO, nao instalado)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/accessgateway-db-dump --dump
+ExecStart=/usr/local/sbin/accessgateway-db-dump --prune 14
+Nice=10
+PrivateTmp=true
+NoNewPrivileges=true

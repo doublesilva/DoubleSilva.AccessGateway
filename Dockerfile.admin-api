@@ -1,0 +1,20 @@
+# T09.10.1 — Imagem da Admin API (inclui a API de autorização). Construída no servidor a partir da release assinada; a CI só a valida (build + fumaça).
+# Contexto de build: raiz do repositório. Base de execução fixada por digest (a mesma de infra/lldap-tls/Dockerfile.api-runtime): ASP.NET 10 + libldap2.
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY src ./src
+RUN dotnet publish src/AccessGateway.Admin.Api -c Release -o /out --nologo -v q -p:UseAppHost=false
+
+FROM mcr.microsoft.com/dotnet/aspnet@sha256:d5633778c754e89a386882eddf8dbee6942447a8a4b8267c19cf1e1158d0b0ac
+# libldap2: LDAPS e Password Modify (System.DirectoryServices.Protocols). A confiança vem de UM arquivo de CA montado somente leitura.
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends libldap2 \
+ && rm -rf /var/lib/apt/lists/*
+ENV LDAPTLS_CACERT=/etc/accessgateway/tls/lldap-ca.pem \
+    SSL_CERT_FILE=/etc/accessgateway/tls/lldap-ca.pem \
+    ASPNETCORE_HTTP_PORTS=8080 DOTNET_EnableDiagnostics=0
+WORKDIR /app
+COPY --from=build /out/ ./
+USER app
+EXPOSE 8080
+ENTRYPOINT ["dotnet", "AccessGateway.Admin.Api.dll"]

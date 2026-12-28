@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Camada de aplicação das identidades humanas (T09.5.4): integra domínio, persistência (PostgreSQL) e proteção do CPF.
+       Sem ASP.NET, sem LLDAP, sem HTTP. A recuperação do CPF NÃO é exposta por esta camada. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccessGateway.Identity\AccessGateway.Identity.csproj" />
+    <ProjectReference Include="..\AccessGateway.Identity.Persistence\AccessGateway.Identity.Persistence.csproj" />
+    <ProjectReference Include="..\AccessGateway.Identity.Protection\AccessGateway.Identity.Protection.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AccessGateway.Identity.Application.Tests" />
+    <InternalsVisibleTo Include="AccessGateway.Identity.Lldap.Tests" />
+  </ItemGroup>
+
+</Project>

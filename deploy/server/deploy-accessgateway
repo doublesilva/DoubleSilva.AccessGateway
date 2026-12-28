@@ -1,0 +1,341 @@
+#!/usr/bin/env bash
+# Contrato privilegiado de deploy do AccessGateway (API + BFF + frontend), protocolo 1. Instalado por deploy/server/install-deploy-infra.sh
+# em /usr/local/sbin/deploy-accessgateway (root:root 0755) e chamado SOMENTE via `sudo -n` pelo usuário de deploy (sudoers restrito, ver docs/T09.10.3).
+#
+#   deploy-accessgateway --protocol-version          imprime 1
+#   deploy-accessgateway --plan <sha> [alvo]         imprime a sequência; NENHUM efeito
+#   deploy-accessgateway --diagnose                  somente leitura, SEM release: ambiente, banco, segredos, rede, backup, conectividade com o Authelia (T09.10.6)
+#   deploy-accessgateway --preflight <sha>           somente leitura: assinatura, hashes, arquivos, compose, banco alcançável
+#   deploy-accessgateway --apply <sha> [alvo]        preflight + backup + migrations + identity-roles.sql + imagens + serviços + saúde
+#   deploy-accessgateway --health                    saúde de API e BFF (somente leitura)
+#   deploy-accessgateway --status                    versão implantada e serviços (somente leitura)
+# alvo: api+bff (padrão) | api | bff.   O WORKER NUNCA é construído, iniciado nem habilitado por este contrato.
+# Nunca toca Authelia, LLDAP, Caddy, TLS, Blue/Green nem o PostgreSQL de outro módulo: só o projeto compose "accessgateway-app" e o banco do AccessGateway.
+#
+# Segurança (modelo do deploy-saldo360): o staging pertence ao usuário de deploy e é NÃO confiável. Os 4 arquivos são copiados para um diretório
+# root-only em /run ANTES de qualquer verificação, e só as cópias são verificadas, extraídas e executadas (sem janela TOCTOU).
+# A senha do PostgreSQL nunca vai para argv, ambiente ou logs: é entregue por um PGPASSFILE temporário (0600, root, apagado ao sair).
+set -Eeuo pipefail
+umask 077
+readonly SAFE_PATH='/usr/sbin:/usr/bin:/sbin:/bin'
+export PATH="$SAFE_PATH"
+
+readonly PROTOCOL=1
+readonly PYTHON_IMAGE='python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1'
+readonly ALLOWED_SERVICES=(accessgateway-api accessgateway-bff)
+# Caminhos fixos. Só um processo NÃO root (testes) pode redirecioná-los; via sudo (root) as variáveis de ambiente são ignoradas.
+CONF=/etc/accessgateway/deploy/deploy.conf
+STAGE=/srv/accessgateway-deploy
+STATE_DIR=/var/lib/accessgateway-deploy
+RUN_DIR=/run
+APP_ETC=/etc/accessgateway/app
+HEALTH_TRIES=30
+HEALTH_SLEEP=2
+if [ "$(id -u)" != 0 ]; then
+  CONF=${AGW_DEPLOY_CONF:-$CONF}; STAGE=${AGW_DEPLOY_STAGE:-$STAGE}; STATE_DIR=${AGW_DEPLOY_STATE:-$STATE_DIR}; RUN_DIR=${AGW_DEPLOY_RUN:-$RUN_DIR}
+  APP_ETC=${AGW_APP_ETC:-$APP_ETC}; HEALTH_TRIES=${AGW_HEALTH_TRIES:-$HEALTH_TRIES}; HEALTH_SLEEP=${AGW_HEALTH_SLEEP:-$HEALTH_SLEEP}
+fi
+
+die() { printf 'deploy-accessgateway: %s\n' "$*" >&2; exit 1; }
+need_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || die "commit inválido (esperado SHA completo, 40 hex minúsculos)"; }
+need_target() { case "${1:-api+bff}" in api+bff | api | bff) ;; *) die "alvo inválido: ${1:-} (api+bff | api | bff)" ;; esac; }
+
+STEP=inicio
+TRUSTED=""
+EXECD=""
+cleanup() { [ -z "$TRUSTED" ] || rm -rf -- "$TRUSTED"; [ -z "$EXECD" ] || rm -rf -- "$EXECD"; }
+trap cleanup EXIT
+trap 'exit 130' INT HUP
+trap 'exit 143' TERM
+trap 'rc=$?; printf "deploy-accessgateway: FALHA na etapa \"%s\" (código %s)\n" "$STEP" "$rc" >&2' ERR
+
+plan() {
+  local sha=$1 target=${2:-api+bff}
+  cat << PLAN
+Plano de deploy de ${sha:0:12} (alvo: ${target})
+  1. preflight (somente leitura): staging copiado para diretório root-only; manifesto assinado, hashes da release e do efbundle, compose, banco alcançável
+  2. backup lógico do banco do AccessGateway (pg_dump) em \${BACKUP_DIR}, verificado antes de continuar (alvos com API)
+  3. migrations EF (efbundle assinado) como o dono do banco (alvos com API)
+  4. scripts/sql/identity-roles.sql da release assinada reaplicado como o dono do banco (idempotente), logo depois das migrations
+  5. build das imagens a partir da release extraída (API/BFF); o worker NÃO é construído
+  6. docker compose -p accessgateway-app up -d --no-deps (somente os serviços do alvo: ${ALLOWED_SERVICES[*]})
+  7. verificação de saúde (API /health/ready; BFF /bff/user); falha => serviços do alvo parados e saída diferente de zero
+  8. registro da versão implantada; o worker permanece desabilitado
+PLAN
+}
+
+# Arquivo/dir pertencente ao usuário efetivo e sem escrita por grupo/outros.
+require_trusted_file() {
+  local p=$1 mode
+  [ -f "$p" ] && [ ! -L "$p" ] || die "arquivo obrigatório ausente ou link simbólico: $p"
+  [ "$(stat -c '%u' -- "$p")" = "$(id -u)" ] || die "arquivo não pertence ao usuário efetivo: $p"
+  mode=$(stat -c '%a' -- "$p")
+  (( (8#$mode & 0022) == 0 )) || die "arquivo gravável por grupo/outros: $p"
+}
+
+# Sem acesso por "outros" (e por grupo, conforme a máscara): senha 0600/0400; deploy.conf 0600/0640.
+require_private_file() {
+  local p=$1 mask=${2:-0077} mode
+  mode=$(stat -c '%a' -- "$p")
+  (( (8#$mode & mask) == 0 )) || die "permissões abertas demais em $p (modo $mode)"
+}
+
+load_conf() {
+  require_trusted_file "$CONF"
+  # shellcheck disable=SC1090
+  . "$CONF"
+  : "${DB_PORT:=5432}"
+  : "${COMPOSE_FILE:?}" "${PG_CLIENT_IMAGE:?}" "${DB_HOST:?}" "${DB_NAME:?}" "${DB_OWNER:?}" "${DB_OWNER_PASSWORD_FILE:?}" "${BACKUP_DIR:?}" "${SIGNING_PUBKEY:?}" "${API_HEALTH_URL:?}" "${BFF_HEALTH_URL:?}"
+  require_trusted_file "$COMPOSE_FILE"
+  require_trusted_file "$SIGNING_PUBKEY"
+  require_trusted_file "$DB_OWNER_PASSWORD_FILE"
+  require_private_file "$DB_OWNER_PASSWORD_FILE"   # senha: 0600/0400
+  require_private_file "$CONF" 0037                # deploy.conf: 0600/0640 (sem leitura por outros)
+  [[ "$DB_HOST$DB_NAME$DB_OWNER" =~ ^[A-Za-z0-9._-]+$ ]] || die "DB_HOST/DB_NAME/DB_OWNER com caracteres inválidos"
+  [[ "$DB_PORT" =~ ^[0-9]{2,5}$ ]] || die "DB_PORT inválida"
+  [[ "$PG_CLIENT_IMAGE" =~ ^[A-Za-z0-9._/:@-]+$ ]] || die "PG_CLIENT_IMAGE inválida"
+}
+
+# O /run do servidor é noexec: a área de confiança (cópias verificadas) fica lá, mas NADA é executado dali. Binários validados (efbundle) são copiados para um diretório
+# privado (0700, root) no filesystem de estado (/var/lib/accessgateway-deploy), que PRECISA permitir execução; o contrato prova isso antes de qualquer alteração (preflight)
+# e o diretório é removido ao sair, em sucesso ou falha. A extração do bundle autocontido (.NET) e o TMPDIR também usam esse diretório.
+prepare_exec_dir() {
+  STEP="diretório de execução"
+  install -d -m 700 "$STATE_DIR"
+  EXECD=$(mktemp -d "$STATE_DIR/exec.XXXXXX")
+  chmod 0700 "$EXECD"; mkdir -m 0700 "$EXECD/tmp" "$EXECD/home" "$EXECD/extract"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$EXECD/.probe"; chmod 0700 "$EXECD/.probe"
+  if ! "$EXECD/.probe" 2> /dev/null; then
+    echo "deploy-accessgateway: o diretório de execução $STATE_DIR está num filesystem sem permissão de execução (noexec): o efbundle não poderia rodar. Nada foi alterado." >&2
+    return 1
+  fi
+  rm -f -- "$EXECD/.probe"
+}
+
+# Copia o staging (não confiável) para um diretório root-only e verifica SOMENTE as cópias.
+trust_release() {
+  local sha=$1 f name size
+  STEP="copia do staging"
+  TRUSTED=$(mktemp -d "$RUN_DIR/accessgateway-deploy.XXXXXX")
+  declare -A limit=([accessgateway-release.tar.gz]=1073741824 [efbundle]=419430400 [accessgateway-release-manifest.txt]=512 [accessgateway-release-manifest.sig]=8192)
+  for name in "${!limit[@]}"; do
+    f="$STAGE/$name"
+    [ -f "$f" ] && [ ! -L "$f" ] || die "arquivo do staging ausente ou link simbólico: $f"
+    size=$(stat -c '%s' -- "$f")
+    [ "$size" -le "${limit[$name]}" ] || die "arquivo do staging excede o limite: $name"
+    install -m 0400 -- "$f" "$TRUSTED/$name"
+  done
+  STEP="verificação do manifesto"
+  local m="$TRUSTED/accessgateway-release-manifest.txt"
+  [ "$(wc -l < "$m")" -eq 4 ] || die "formato de manifesto inválido"
+  openssl dgst -sha256 -verify "$SIGNING_PUBKEY" -signature "$TRUSTED/accessgateway-release-manifest.sig" "$m" > /dev/null 2>&1 || die "assinatura do manifesto inválida"
+  local expected
+  expected=$(printf 'protocol=%s\ncommit=%s\nrelease_sha256=%s\nefbundle_sha256=%s' "$PROTOCOL" "$sha" \
+    "$(sha256sum -- "$TRUSTED/accessgateway-release.tar.gz" | awk '{print $1}')" "$(sha256sum -- "$TRUSTED/efbundle" | awk '{print $1}')")
+  [ "$(cat -- "$m")" = "$expected" ] || die "manifesto não corresponde ao protocolo, commit, release ou efbundle"
+}
+
+compose() { docker compose -p accessgateway-app -f "$COMPOSE_FILE" "$@"; }
+
+preflight() {
+  local sha=$1 target=${2:-api+bff} name svc
+  [ "$(id -u)" = 0 ] || [ -n "${AGW_DEPLOY_CONF:-}" ] || die "execute como root (via sudo)"
+  STEP="configuração"; load_conf
+  trust_release "$sha"
+  prepare_exec_dir || exit 1
+  STEP="compose"
+  compose config --quiet || die "compose inválido"
+  svc=$(compose config --services)
+  while read -r name; do
+    [ -z "$name" ] && continue
+    case " ${ALLOWED_SERVICES[*]} " in *" $name "*) ;; *) die "serviço não permitido no compose do AccessGateway: $name (worker, Authelia, LLDAP e Caddy ficam fora)" ;; esac
+  done <<< "$svc"
+  STEP="configuração da aplicação"
+  for f in api.env bff.env; do require_trusted_file "$APP_ETC/$f"; done
+  case "$target" in api | api+bff) for f in db-api-ro.pw db-api.pw db-invite.pw db-authz.pw idempotency-hmac.key cpf-hmac.key; do require_trusted_file "$APP_ETC/secrets/api/$f"; done ;; esac
+  case "$target" in bff | api+bff) require_trusted_file "$APP_ETC/secrets/bff/bff-client.secret" ;; esac
+  STEP="banco"
+  PG_MOUNTS=(); pgtool psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_OWNER" -d "$DB_NAME" -Atqc 'select 1' > /dev/null || die "banco inalcançável"
+  echo "preflight OK (${sha:0:12})"
+}
+
+# Arquivo de senhas (formato libpq) temporário 0600: a senha NUNCA vai para argv, ambiente ou logs.
+make_pgpass() {
+  local pf
+  pf=$(mktemp "${TRUSTED:-$RUN_DIR}/pgpass.XXXXXX")
+  { printf '%s:%s:%s:%s:' "$DB_HOST" "$DB_PORT" "$DB_NAME" "$DB_OWNER"; tr -d '\r\n' < "$DB_OWNER_PASSWORD_FILE" | sed 's/[\\:]/\\&/g'; printf '\n'; } > "$pf"
+  chmod 0600 "$pf"
+  printf '%s' "$pf"
+}
+
+# Migrations: o efbundle roda no host (Npgsql lê PGPASSFILE).
+with_pgpass() {
+  local pf rc=0
+  pf=$(make_pgpass)
+  PGPASSFILE=$pf "$@" || rc=$?
+  rm -f -- "$pf"
+  return "$rc"
+}
+
+# psql/pg_dump/pg_restore: o servidor não tem cliente PostgreSQL instalado; usa-se a imagem do cliente (rede do host, só leitura do pgpass).
+# O banco deve escutar em loopback (DB_HOST/DB_PORT). Montagens extras em PG_MOUNTS.
+PG_MOUNTS=()
+pgtool() {
+  local pf rc=0
+  pf=$(make_pgpass)
+  docker run --rm --network host --user 0 -e PGPASSFILE=/run/pgpass -v "$pf:/run/pgpass:ro" "${PG_MOUNTS[@]}" "$PG_CLIENT_IMAGE" "$@" || rc=$?
+  rm -f -- "$pf"
+  return "$rc"
+}
+
+health() {
+  local code
+  curl --fail --silent --show-error --max-time 10 "$API_HEALTH_URL" > /dev/null || return 1
+  # BFF sem sessão: 401 em /bff/user prova que o processo responde; 200 no portal estático.
+  code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 "$BFF_HEALTH_URL") || return 1
+  [ "$code" = 200 ] || [ "$code" = 401 ]
+}
+
+apply() {
+  local sha=$1 target=${2:-api+bff} work dump="n/a" previous
+  local services=()
+  install -d -m 700 "$STATE_DIR"
+  exec 9> "$STATE_DIR/deploy.lock"
+  flock -n 9 || die "outro deploy está em execução"
+  rm -rf -- "$STATE_DIR"/exec.* 2> /dev/null || true   # sobras de execuções interrompidas (seguro: o flock garante que nenhum outro deploy usa esses diretórios)
+  preflight "$sha" "$target"
+  STEP="extração da release"
+  work="$TRUSTED/release"
+  mkdir -m 0700 "$work"
+  tar -xzf "$TRUSTED/accessgateway-release.tar.gz" --directory "$work" --no-same-owner --no-same-permissions
+  if find "$work" -type l -print -quit | grep -q .; then die "links simbólicos não são aceitos na release"; fi
+  [ -f "$work/scripts/sql/identity-roles.sql" ] || die "identity-roles.sql ausente na release"
+  install -d -m 700 "$BACKUP_DIR"
+  if [ "$target" != bff ]; then
+    STEP="backup"
+    dump="$BACKUP_DIR/accessgateway-${sha:0:12}-$(date -u +%Y%m%dT%H%M%SZ).dump"
+    PG_MOUNTS=(-v "$BACKUP_DIR:/backup")
+    pgtool pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_OWNER" -Fc -f "/backup/$(basename "$dump")" "$DB_NAME"
+    pgtool pg_restore --list "/backup/$(basename "$dump")" > /dev/null || die "backup ilegível; nada foi alterado"
+    # Ordem obrigatória: migrations (criam tabelas e visões) e DEPOIS identity-roles.sql (concede os privilégios).
+    STEP="migrations (backup: $dump)"
+    # Executa a CÓPIA verificada, de um diretório privado com execução permitida; o hash é reconferido contra o manifesto ASSINADO imediatamente antes (/run é noexec).
+    install -m 0500 -- "$TRUSTED/efbundle" "$EXECD/efbundle"
+    [ "$(sha256sum -- "$EXECD/efbundle" | awk '{print $1}')" = "$(sed -n 's/^efbundle_sha256=//p' "$TRUSTED/accessgateway-release-manifest.txt")" ] || die "o efbundle copiado para execução não confere com o manifesto assinado; nada foi executado"
+    with_pgpass env HOME="$EXECD/home" TMPDIR="$EXECD/tmp" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$EXECD/extract" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1       "$EXECD/efbundle" --connection "Host=$DB_HOST;Port=$DB_PORT;Database=$DB_NAME;Username=$DB_OWNER"
+    STEP="identity-roles.sql (migrations já aplicadas; backup: $dump)"
+    PG_MOUNTS=(-v "$work/scripts/sql:/sql:ro")
+    pgtool psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_OWNER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -q -f /sql/identity-roles.sql
+  fi
+  previous=$(cat "$STATE_DIR/deployed-sha" 2> /dev/null || echo none)
+  case "$target" in
+    api+bff) services=(accessgateway-api accessgateway-bff) ;;
+    api) services=(accessgateway-api) ;;
+    bff) services=(accessgateway-bff) ;;
+  esac
+  STEP="build das imagens"
+  AGW_RELEASE_DIR=$work AGW_IMAGE_TAG=${sha:0:12} compose build "${services[@]}"
+  STEP="subida dos serviços"
+  AGW_RELEASE_DIR=$work AGW_IMAGE_TAG=${sha:0:12} compose up -d --no-deps "${services[@]}"
+  STEP="saúde"
+  for _ in $(seq 1 "$HEALTH_TRIES"); do health && break; sleep "$HEALTH_SLEEP"; done
+  if ! health; then
+    echo "ERRO: serviços não saudáveis após o deploy; serviços do alvo parados (versão anterior: ${previous:0:12}; backup: $dump)" >&2
+    compose stop "${services[@]}" || true
+    exit 3
+  fi
+  printf '%s\n' "$sha" > "$STATE_DIR/deployed-sha"
+  echo "deploy OK ${sha:0:12} (alvo: $target); worker permanece desabilitado"
+}
+
+# Instalação inicial × atualização (T09.10.7): os contêineres e as portas 5700/5800 que JÁ pertencem ao projeto compose "accessgateway-app" (serviços api/bff, publicados só em 127.0.0.1)
+# são a instalação legítima e não bloqueiam a atualização. Continuam reprovados: processo externo na porta, contêiner de outro projeto, serviço fora da lista (worker), porta
+# publicada fora de 127.0.0.1 ou contêiner que não publica a porta esperada.
+diagnose_installation() {
+  local line name project service state p svc c listeners mapped bad_l l
+  local -A by_service=() state_of=()
+  while IFS='|' read -r name project service state; do
+    [ -n "$name" ] || continue
+    case "$name$service" in *accessgateway-api* | *accessgateway-bff* | *worker*) ;; *) continue ;; esac
+    if [ "$project" != accessgateway-app ]; then d_bad "contêiner $name pertence a outro projeto compose (${project:-sem projeto}), não a accessgateway-app"; continue; fi
+    case " ${ALLOWED_SERVICES[*]} " in
+      *" $service "*) by_service[$service]=$name; state_of[$service]=$state ;;
+      *) d_bad "contêiner $name é de um serviço não permitido ($service): o worker deve permanecer inexistente" ;;
+    esac
+  done < <(docker ps -a --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.State}}' 2> /dev/null || true)
+  if [ "${#by_service[@]}" = 0 ]; then d_ok "instalação inicial: nenhum contêiner da API/BFF/worker existe"; else
+    for service in "${!by_service[@]}"; do d_ok "atualização: ${by_service[$service]} (serviço $service, ${state_of[$service]}) pertence ao projeto accessgateway-app"; done
+  fi
+  for p in "5700:accessgateway-api" "5800:accessgateway-bff"; do
+    line=${p%%:*}; svc=${p#*:}; c=${by_service[$svc]:-}
+    listeners=$(ss -ltnH 2> /dev/null | awk '{print $4}' | grep -E "[:.]$line\$" || true)
+    if [ -z "$listeners" ]; then d_ok "porta $line livre"; continue; fi
+    mapped=$([ -n "$c" ] && [ "${state_of[$svc]:-}" = running ] && docker port "$c" 8080/tcp 2> /dev/null || true)
+    bad_l=0; for l in $listeners; do [ "$l" = "127.0.0.1:$line" ] || bad_l=1; done
+    if [ -n "$mapped" ] && [ "$mapped" = "127.0.0.1:$line" ] && [ "$bad_l" = 0 ]; then d_ok "porta $line ocupada pelo contêiner legítimo $c (127.0.0.1:$line -> 8080)"
+    elif [ -n "$c" ] && [ -n "$mapped" ]; then d_bad "porta $line: $c publica '$(printf '%s' "$mapped" | tr '\n' ' ')' e há escuta em '$(printf '%s' "$listeners" | tr '\n' ' ')' (esperado somente 127.0.0.1:$line)"
+    else d_bad "porta $line já em uso por processo que não é o contêiner $svc do projeto accessgateway-app (${listeners//$'\n'/ })"; fi
+  done
+}
+
+# Diagnóstico SOMENTE LEITURA do ambiente (T09.10.6): não precisa de release, não escreve nada, não inicia serviços, não aplica migrations.
+# Imprime [ OK ]/[FALHA] por verificação e sai com código diferente de zero se alguma falhar.
+diagnose() {
+  local fails=0 q res f probe issuer
+  d_ok() { printf '[ OK ] %s\n' "$1"; }
+  d_bad() { printf '[FALHA] %s\n' "$1"; fails=$((fails + 1)); }
+  [ "$(id -u)" = 0 ] || [ -n "${AGW_DEPLOY_CONF:-}" ] || die "execute como root (via sudo)"
+  STEP="configuração"; load_conf
+  d_ok "deploy.conf, compose, chave pública e arquivo de senha: dono e modos corretos"
+  openssl pkey -pubin -in "$SIGNING_PUBKEY" -noout -text 2> /dev/null | grep -qE 'Public-Key: \((3072|4096) bit\)' && d_ok "chave pública de assinatura: RSA >= 3072 bits" || d_bad "chave pública inválida ou fraca"
+  [ -d "$STAGE" ] && { [ -w "$STAGE" ] || [ "$(id -u)" = 0 ]; } && d_ok "staging existe: $STAGE" || d_bad "staging ausente: $STAGE"
+  [ "$(df -Pk "$STAGE" | awk 'NR==2{print int($4/1048576)}')" -ge 5 ] && d_ok "espaço livre >= 5 GB no staging" || d_bad "menos de 5 GB livres no staging"
+  if prepare_exec_dir 2> /dev/null; then d_ok "diretório de execução do efbundle ($STATE_DIR) permite execução (e /run pode continuar noexec)"; else d_bad "$STATE_DIR está em filesystem noexec: o efbundle não rodaria"; fi
+  compose config --quiet && d_ok "compose válido" || d_bad "compose inválido"
+  for f in $(compose config --services); do case " ${ALLOWED_SERVICES[*]} " in *" $f "*) ;; *) d_bad "serviço não permitido no compose: $f" ;; esac; done
+  d_ok "serviços do compose restritos a API e BFF (worker ausente)"
+  for f in api.env bff.env secrets/api/db-api-ro.pw secrets/api/db-api.pw secrets/api/db-invite.pw secrets/api/db-authz.pw secrets/api/idempotency-hmac.key secrets/api/cpf-hmac.key secrets/bff/bff-client.secret tls/gateway-ca.pem; do
+    [ -f "$APP_ETC/$f" ] && [ ! -L "$APP_ETC/$f" ] || d_bad "arquivo de configuração ausente: $f"
+  done
+  ls "$APP_ETC"/secrets/api/cpf-encryption/*.key > /dev/null 2>&1 && d_ok "configuração da aplicação completa (env, 4 senhas de papel, chaves do CPF/idempotência, segredo do BFF, CA)" || d_bad "chave de cifra do CPF ausente"
+  for f in accessgateway_app accessgateway_default; do docker network inspect "$f" > /dev/null 2>&1 && d_ok "rede Docker $f existe" || d_bad "rede Docker $f ausente"; done
+  q="select concat_ws('|', has_database_privilege(current_user, current_database(), 'CREATE')::int, (select (rolsuper or rolcreaterole or rolcreatedb)::int from pg_roles where rolname = current_user), (select count(*) from pg_roles where rolname in ('agw_api_ro','agw_api','agw_invite','agw_authz') and rolcanlogin), (select count(*) from pg_roles where rolname in ('agw_worker','agw_monitor') and not rolcanlogin), (select count(*) from pg_namespace where nspname = 'identity'))"
+  PG_MOUNTS=()
+  res=$(pgtool psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_OWNER" -d "$DB_NAME" -X -At -c "$q" 2> /dev/null || true)
+  if [ -z "$res" ]; then d_bad "banco inalcançável como $DB_OWNER (${DB_HOST}:${DB_PORT}/${DB_NAME})"; else
+    d_ok "PostgreSQL alcançável como $DB_OWNER por SCRAM e arquivo de senha"
+    IFS='|' read -r c_priv adm login nolog sch <<< "$res"
+    [ "$c_priv" = 1 ] && d_ok "o dono tem CREATE no banco (pode criar o esquema identity nas migrations)" || d_bad "o dono não pode criar o esquema"
+    [ "$adm" = 0 ] && d_ok "o dono NÃO tem SUPERUSER/CREATEROLE/CREATEDB" || d_bad "o dono tem privilégios globais"
+    [ "$login" = 4 ] && d_ok "4 papéis da aplicação com LOGIN (agw_api_ro, agw_api, agw_invite, agw_authz)" || d_bad "papéis com LOGIN: $login (esperado 4)"
+    [ "$nolog" = 2 ] && d_ok "agw_worker e agw_monitor sem LOGIN (worker desabilitado)" || d_bad "worker/monitor com LOGIN ou ausentes"
+    [ "$sch" = 0 ] && d_ok "esquema identity ainda não existe (será criado pelas migrations do primeiro Deploy)" || d_ok "esquema identity já existe (migrations anteriores aplicadas)"
+  fi
+  [ -d "$BACKUP_DIR" ] && [ "$(stat -c %a "$BACKUP_DIR")" = 700 ] && d_ok "BACKUP_DIR existe com modo 0700" || d_bad "BACKUP_DIR ausente ou com modo diferente de 0700"
+  f=$(ls -1t "$BACKUP_DIR"/daily/accessgateway-*.dump 2> /dev/null | head -n 1 || true)
+  if [ -n "$f" ] && [ "$(find "$f" -mmin -2880 | wc -l)" = 1 ]; then d_ok "dump de menos de 48 h presente"; else d_bad "nenhum dump recente em $BACKUP_DIR/daily (o backup precisa existir ANTES do primeiro Deploy)"; fi
+  issuer=$(sed -n 's/^AdminApi__Authentication__Issuer=//p' "$APP_ETC/api.env" 2> /dev/null | head -n 1)
+  probe='import http.client,json,socket,ssl,sys
+h=sys.argv[1]
+c=ssl.create_default_context(cafile="/ca.pem")
+k=http.client.HTTPSConnection(h,443,timeout=8,context=c)
+k.request("GET","/.well-known/openid-configuration")
+r=k.getresponse()
+sys.exit(0 if r.status==200 and json.loads(r.read()).get("issuer")==sys.argv[2] else 1)'
+  if [[ "$issuer" =~ ^https://[a-z0-9.-]+$ ]] && docker run --rm --network accessgateway_app --read-only --cap-drop ALL --memory 64m -v "$APP_ETC/tls/gateway-ca.pem:/ca.pem:ro" "${PYTHON_IMAGE:-python:3-slim}" python -c "$probe" "${issuer#https://}" "$issuer" > /dev/null 2>&1; then
+    d_ok "contêiner temporário em accessgateway_app alcança $issuer (DNS, TCP 443, cadeia e nome TLS com a CA da aplicação, emissor OIDC confere)"
+  else d_bad "contêiner em accessgateway_app NÃO alcança/valida $issuer (firewall: pre-deploy/firewall.sh)"; fi
+  diagnose_installation
+  [ "$fails" = 0 ] && echo "diagnóstico OK: ambiente pronto para o preflight com release" || { echo "diagnóstico: $fails FALHA(S)"; return 1; }
+}
+
+case "${1:-}" in
+  --protocol-version) echo "$PROTOCOL" ;;
+  --plan) need_sha "${2:-}"; need_target "${3:-}"; plan "$2" "${3:-api+bff}" ;;
+  --diagnose) diagnose ;;
+  --preflight) need_sha "${2:-}"; need_target "${3:-}"; preflight "$2" "${3:-api+bff}" ;;
+  --apply) need_sha "${2:-}"; need_target "${3:-}"; apply "$2" "${3:-api+bff}" ;;
+  --health) load_conf; health && echo "saudável" ;;
+  --status) load_conf; echo "implantado: $(cat "$STATE_DIR/deployed-sha" 2> /dev/null || echo nenhum)"; compose ps ;;
+  *) die "uso: deploy-accessgateway --protocol-version | --plan <sha> [alvo] | --diagnose | --preflight <sha> [alvo] | --apply <sha> [alvo] | --health | --status" ;;
+esac

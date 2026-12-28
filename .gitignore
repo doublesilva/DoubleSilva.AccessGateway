@@ -14,6 +14,7 @@ secrets/
 # Saídas temporárias das validações locais
 .tmp/
 
+# .NET / Visual Studio (T09.10.7: bloco da main + saídas já existentes)
 ## User-specific files & Visual Studio cache (Root Level)
 .vs/
 *.suo
@@ -39,6 +40,15 @@ TestResults/
 ## Roslyn tool write lines
 *.atlmfc
 
+# Frontend (Node)
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
 ## Others
 .DS_Store
 Thumbs.db
+
+# Artefatos locais de transferência (git archive > *.tar)
+/*.tar

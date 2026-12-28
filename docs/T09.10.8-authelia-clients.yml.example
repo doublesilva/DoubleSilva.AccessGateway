@@ -1,0 +1,26 @@
+# T09.10.8 — EXEMPLO (não aplicado em produção) das mudanças de CLIENTE no Authelia para o perfil compartilhado /api/me.
+# Nenhuma política de claims nova é necessária: o access token JWT (RS256) do Authelia carrega iss, sub, aud e client_id (conferir no laboratório da T09.9.2).
+# Cada cliente recebe a audience "accessgateway-profile" ALÉM das que já tem; o que cada um pode ver no perfil é decidido pelo Access Gateway (Profile:Clients), não pelo Authelia.
+#
+# Mesmo padrão do cliente "lab-consumer" provado com o Authelia 4.39.28 descartável (tests/admin-api/run.sh).
+
+identity_providers:
+  oidc:
+    clients:
+      # 1) Portal (BFF): ACRESCENTAR a audience de perfil à já existente (a mesma sessão administra e consulta o próprio perfil).
+      - client_id: 'gateway-admin-bff'
+        # ... (campos atuais inalterados)
+        audience:
+          - 'accessgateway-admin-api'
+          - 'accessgateway-profile'
+        requested_audience_mode: 'implicit'
+        access_token_signed_response_alg: 'RS256'
+
+      # 2) Aplicativo consumidor (exemplo: Saldo360). Cliente confidencial JÁ existente; acrescentar:
+      - client_id: 'saldo360'
+        # ... (campos atuais inalterados: redirect_uris, scopes, segredo, PKCE)
+        audience:
+          - 'accessgateway-profile'
+        requested_audience_mode: 'implicit'
+        access_token_signed_response_alg: 'RS256' # access token JWT (sem isto o Authelia emite token opaco, que a API não valida)
+        # claims_policy: 'accessgateway-profile'   # só se o token precisar de claims além de iss/sub/aud/client_id

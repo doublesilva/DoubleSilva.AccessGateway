@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Domínio de identidade de usuários HUMANOS do AccessGateway (T09.5.1): tipos, validação e normalização. Sem banco, LDAP, HTTP ou UI;
+       sem dependência de AccessGateway.Lldap nem de AccessGateway.Users.
+       O processo que o hospeda NÃO pode usar InvariantGlobalization: a normalização Unicode (NFC) do nome depende da ICU. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AccessGateway.Identity.Tests" />
+  </ItemGroup>
+
+</Project>

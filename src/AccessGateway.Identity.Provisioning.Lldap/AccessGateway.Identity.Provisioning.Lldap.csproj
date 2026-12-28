@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- T09.5.10: adaptadores IDirectoryWriter/IDirectoryReader sobre AccessGateway.Lldap (GraphQL). Não duplica clientes; sem ASP.NET, HTTP próprio, worker ou banco.
+       Depende só de AccessGateway.Identity.Provisioning (sem Protection nem Application). Requer ICU (o domínio de identidade normaliza texto): não use InvariantGlobalization nos consumidores. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccessGateway.Identity.Provisioning\AccessGateway.Identity.Provisioning.csproj" />
+    <ProjectReference Include="..\AccessGateway.Lldap\AccessGateway.Lldap.csproj" />
+  </ItemGroup>
+
+</Project>

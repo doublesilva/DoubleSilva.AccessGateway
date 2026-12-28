@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Proteção criptográfica do CPF (T09.5.3): AES-256-GCM (confidencialidade) + HMAC-SHA256 (identificador de unicidade), com chaves
+       independentes lidas de arquivos de secrets. Só BCL (System.Security.Cryptography). Sem banco, sem LDAP, sem HTTP. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccessGateway.Identity\AccessGateway.Identity.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AccessGateway.Identity.Protection.Tests" />
+  </ItemGroup>
+
+</Project>
