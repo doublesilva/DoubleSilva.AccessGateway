@@ -1,0 +1,29 @@
+# Override SOMENTE para tests/session-store/run.sh (T10.2), aplicado pelo compose_green: containers próprios (nunca accessgateway-*),
+# rede interna sem saída e sem portas; o Caddy nunca é iniciado.
+#   LAB_BREAK_REDIS=false     o Redis nunca fica saudável
+#   LAB_BREAK_AUTHELIA=yes    o Authelia não inicia quando configurado com Redis
+services:
+  caddy:
+    container_name: agsession-caddy
+  authelia:
+    container_name: agsession-authelia
+    entrypoint: ["sh", "-c", "[ -z \"$$AUTHELIA_SESSION_REDIS_HOST\" ] || [ \"${LAB_BREAK_AUTHELIA:-no}\" = no ] || exit 1; exec /app/entrypoint.sh"]
+    ports: !reset []
+    networks: [internal]
+  lldap:
+    container_name: agsession-lldap
+  redis:
+    # A imagem se repete porque, com as sessões em memória, este serviço existe só aqui (e não é iniciado).
+    image: redis@sha256:af882a19a8c1a631440473ac3442aa399d0c3440a8f2634e74f3e8926d8038a8
+    container_name: agsession-redis
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "${LAB_BREAK_REDIS:-true} && REDISCLI_AUTH=$$(cat /run/redis-password) redis-cli ping | grep -qx PONG"]
+      interval: 2s
+      timeout: 2s
+      retries: 2
+      start_period: 5s
+networks:
+  internal:
+    name: agsession_internal
+    internal: true

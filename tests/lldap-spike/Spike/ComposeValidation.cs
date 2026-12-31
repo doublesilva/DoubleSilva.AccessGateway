@@ -101,10 +101,10 @@ internal sealed class ComposeValidation(HttpClient http, LabEnv env, Report repo
         report.Check("alice sai de home-admin: negada de novo", await alice.ForwardAuth(AdminHost) == 403);
 
         // Troca nativa de senha (elevação + Password Modify pela conta de serviço)
-        report.Check("troca nativa de senha (alice)", await alice.ChangePassword("Lab-alice-1") == ChangeOutcome.Ok);
-        report.Check("senha nova aceita", await S("alice", "Lab-alice-1").TryLogin());
+        report.Check("troca nativa de senha (alice)", await alice.ChangePassword("Lab-alice-Nova-1") == ChangeOutcome.Ok);
+        report.Check("senha nova aceita", await S("alice", "Lab-alice-Nova-1").TryLogin());
         report.Check("senha antiga recusada", !await S("alice").TryLogin());
-        report.Check("senha nova gravada no LLDAP (bind direto)", Ldap.CanBind(env.LldapHost, Ldap.UserDn("alice"), "Lab-alice-1"));
+        report.Check("senha nova gravada no LLDAP (bind direto)", Ldap.CanBind(env.LldapHost, Ldap.UserDn("alice"), "Lab-alice-Nova-1"));
 
         // Desativação com sessão aberta
         var dave = S("dave");

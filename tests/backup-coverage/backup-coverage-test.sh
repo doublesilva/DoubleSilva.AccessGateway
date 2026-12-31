@@ -104,5 +104,13 @@ check "SMTP configurado e coberto: 26 PASS, 0 FAIL" bash -c "$SCHK > /tmp/o.log;
 listing "${FUTURO[@]}"
 check "SMTP configurado e senha fora do backup: FAIL nominal" bash -c "! $SCHK > /tmp/o.log && grep -F '[FAIL]' /tmp/o.log | grep -q SMTP_PASSWORD"
 
+# T10.2 — senha do Redis das sessões: mesma regra
+touch /tmp/redis-marker
+RCHK="env REDIS_MARKER=/tmp/redis-marker $CHK"
+listing "${FUTURO[@]}" "$G/secrets/authelia/REDIS_PASSWORD"
+check "Redis configurado e coberto: 26 PASS, 0 FAIL" bash -c "$RCHK > /tmp/o.log; grep -q 'RESULTADO: 26 PASS, 0 pendente(s), 0 FAIL' /tmp/o.log"
+listing "${FUTURO[@]}"
+check "Redis configurado e senha fora do backup: FAIL nominal" bash -c "! $RCHK > /tmp/o.log && grep -F '[FAIL]' /tmp/o.log | grep -q REDIS_PASSWORD"
+
 printf '\nRESULTADO: %d PASS, %d FAIL\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

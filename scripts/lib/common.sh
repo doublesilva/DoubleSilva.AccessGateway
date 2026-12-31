@@ -29,6 +29,7 @@ OIDC_CLIENTS=(homeautomation-panel homeautomation-outhome jarvis-home saldo360)
 GREEN_CADDY=accessgateway-caddy
 GREEN_AUTHELIA="${GREEN_AUTHELIA:-accessgateway-authelia}"   # sobrescrito só nos laboratórios (T09.3.8)
 GREEN_LLDAP="${GREEN_LLDAP:-accessgateway-lldap}"            # T09.3.6: perfil "lldap" do compose
+GREEN_REDIS="${GREEN_REDIS:-accessgateway-redis}"            # T10.2: compose.redis.yml
 GATEWAY_LOG_DIR="${GATEWAY_LOG_DIR:-$GATEWAY_ROOT/logs}"
 GATEWAY_PREP_ENV_BACKUP="$GATEWAY_ROOT/accessgateway.prep.env"
 CA_PUBLIC=/etc/homeautomation/certs/caddy-local-root.crt
@@ -175,6 +176,26 @@ auth_backend() {
   esac
 }
 
+# Onde o Authelia guarda as sessões (T10.2): memory (padrão) | redis. Lido do arquivo de ambiente pelo mesmo motivo de auth_backend.
+session_store() {
+  local s; s=$(env_value GATEWAY_SESSION_STORE)
+  case "${s:-memory}" in
+    memory|redis) echo "${s:-memory}" ;;
+    *) die "GATEWAY_SESSION_STORE inválido: $s (memory|redis)" ;;
+  esac
+}
+
+# Troca atômica de uma chave no arquivo de ambiente, preservando dono e modo
+set_env_value() { # chave valor
+  local tmp
+  tmp=$(mktemp "$(dirname "$GATEWAY_ENV_FILE")/.accessgateway.env.XXXXXX")
+  { grep -v "^$1=" "$GATEWAY_ENV_FILE" || true; printf '%s=%s\n' "$1" "$2"; } > "$tmp"
+  chmod --reference="$GATEWAY_ENV_FILE" "$tmp"
+  [ "${ALLOW_NON_ROOT:-}" = 1 ] || chown --reference="$GATEWAY_ENV_FILE" "$tmp"
+  mv "$tmp" "$GATEWAY_ENV_FILE"
+  export "$1=$2"   # o load_env já exportou o valor antigo
+}
+
 # Login no LLDAP de um usuário; a senha vem pela ENTRADA PADRÃO (nunca em argv, ambiente do host ou log).
 lldap_login() { # usuário → 0 se aceito
   docker exec -i -e U="$1" "$GREEN_LLDAP" sh -c 'P=$(cat); jq -n --arg u "$U" --arg p "$P" "{username:\$u,password:\$p}" \
@@ -206,6 +227,13 @@ smtp_preflight() {
   [ -s "$GATEWAY_ROOT/secrets/authelia/SMTP_PASSWORD" ] || { warn "pré-flight: secrets/authelia/SMTP_PASSWORD ausente"; return 1; }
 }
 
+# Sessões em Redis (T10.2): sem o arquivo da senha, ou com o Redis unhealthy, um `up` deixaria o Authelia parado. Redis parado ou
+# ausente não impede: o próprio `up` o inicia antes do Authelia.
+redis_preflight() {
+  [ -s "$GATEWAY_ROOT/secrets/authelia/REDIS_PASSWORD" ] || { warn "pré-flight: secrets/authelia/REDIS_PASSWORD ausente"; return 1; }
+  if container_running "$GREEN_REDIS" && [ "$(health_status "$GREEN_REDIS")" = unhealthy ]; then warn "pré-flight: $GREEN_REDIS está unhealthy"; return 1; fi
+}
+
 # Compose da Green. Com o backend ldap: + compose.lldap.yml e o perfil lldap, e pré-flight antes de todo `up`.
 # GATEWAY_COMPOSE_TEST_OVERRIDE: override de isolamento, SÓ nos laboratórios.
 # Um `up` que não recria o Authelia dispensa o pré-flight: `--no-deps` citando o caddy e NÃO citando authelia/lldap
@@ -217,7 +245,7 @@ up_touches_authelia() {
     case "$arg" in
       --no-deps) no_deps=1 ;;
       caddy) names_gateway_proxy=1 ;;
-      authelia|lldap) names_auth_or_directory=1 ;;
+      authelia|lldap|redis) names_auth_or_directory=1 ;;
     esac
   done
   [ "$no_deps" = 1 ] && [ "$names_gateway_proxy" = 1 ] && [ "$names_auth_or_directory" = 0 ] && return 1
@@ -234,6 +262,12 @@ compose_green() {
     flags=(--profile lldap)
     if [ "${1:-}" = up ] && up_touches_authelia "$@"; then
       lldap_preflight || die "pré-flight do LLDAP falhou: nada foi recriado (o Authelia ficaria parado; T09.3.7)"
+    fi
+  fi
+  if [ "$(session_store)" = redis ]; then
+    files+=(-f "$GATEWAY_APP_DIR/compose.redis.yml")
+    if [ "${1:-}" = up ] && up_touches_authelia "$@"; then
+      redis_preflight || die "pré-flight do Redis falhou: nada foi recriado (o Authelia ficaria parado; T10.2)"
     fi
   fi
   # Só nos laboratórios: override de isolamento e projeto próprio (nunca definidos em produção).

@@ -1,0 +1,37 @@
+# Override SOMENTE para tests/password-reset/run.sh (T10.2), sobre compose.yml + compose.lldap.yml + compose.redis.yml (--profile lldap):
+# containers próprios (nunca accessgateway-*), rede interna sem saída e sem portas, e um SMTP fictício com TLS.
+name: agpwreset
+
+services:
+  caddy:
+    container_name: agpwreset-caddy
+  authelia:
+    container_name: agpwreset-authelia
+    ports: !reset []
+    environment:
+      SSL_CERT_FILE: /lab-smtp/public.crt # só o Authelia do laboratório confia no certificado do SMTP fictício
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_LIFESPAN: ${LAB_LIFESPAN:-5m} # 5m = padrão do Authelia
+    volumes:
+      - ${LAB_CONFIG:?}:/config/configuration.yml:ro
+      - ${LAB_DIR:?}/smtp:/lab-smtp:ro
+    networks: [internal]
+  lldap:
+    container_name: agpwreset-lldap
+    networks: [internal]
+  redis:
+    container_name: agpwreset-redis
+    networks: [internal]
+  smtp:
+    image: python:3.12-slim
+    container_name: agpwreset-smtp
+    command: ["python", "-I", "/t/password-reset/smtp_sink.py"]
+    volumes:
+      - ${LAB_TESTS:?}:/t:ro
+      - ${LAB_DIR:?}/smtp:/tls:ro
+      - ${LAB_DIR:?}/mail:/mail
+    networks: [internal]
+
+networks:
+  internal:
+    name: agpwreset_internal
+    internal: true

@@ -1,0 +1,51 @@
+# AccessGateway — overlay das sessões do Authelia em Redis (T10.2). Usado só com GATEWAY_SESSION_STORE=redis no arquivo de ambiente
+# (compose_green em scripts/lib/common.sh); sem ele, as sessões ficam na memória do Authelia, que às vezes perde uma recém-criada.
+# Ativação e volta: scripts/session-store.sh. Motivo e medições: docs/T10.2-esqueci-a-senha.md.
+#
+# Sem persistência, de propósito: as sessões nunca vão para o disco nem para o backup. Reiniciar o Redis encerra as sessões abertas;
+# reiniciar o Authelia não. O conteúdo é cifrado pelo Authelia com o SESSION_SECRET.
+# Pré-requisito: ${GATEWAY_ROOT}/secrets/authelia/REDIS_PASSWORD (criado por session-store.sh).
+
+services:
+  authelia:
+    environment:
+      AUTHELIA_SESSION_REDIS_HOST: redis
+      AUTHELIA_SESSION_REDIS_PORT: "6379"
+      AUTHELIA_SESSION_REDIS_PASSWORD_FILE: /secrets/REDIS_PASSWORD
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis@sha256:af882a19a8c1a631440473ac3442aa399d0c3440a8f2634e74f3e8926d8038a8 # 8.2.13, linha com suporte até 2030
+    container_name: accessgateway-redis
+    restart: unless-stopped
+    # A senha vai para um arquivo em memória (nunca em argv nem em variável) e o servidor roda como o usuário redis.
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        umask 077
+        printf 'requirepass %s\n' "$$(cat /run/redis-password)" > /run/redis/redis.conf
+        chown redis:redis /run/redis/redis.conf /run/redis
+        exec setpriv --reuid redis --regid redis --clear-groups redis-server /run/redis/redis.conf \
+          --save '' --appendonly no --maxmemory 64mb --maxmemory-policy volatile-lru
+    read_only: true
+    tmpfs: [/run/redis, /data]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # redis-cli sai com 0 mesmo quando a senha é recusada: vale a resposta.
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/redis-password) redis-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    volumes:
+      - type: bind
+        source: ${GATEWAY_ROOT:-/srv/accessgateway}/secrets/authelia/REDIS_PASSWORD
+        target: /run/redis-password
+        read_only: true
+        bind:
+          create_host_path: false

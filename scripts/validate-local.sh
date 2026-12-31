@@ -14,9 +14,11 @@
 #   9. LLDAP no perfil "lldap" (T09.3.6): compose real, backup, restauração isolada e fail-closed da seed;
 #  10. Authelia + LLDAP pelo compose (T09.3.7): overlay compose.lldap.yml com a configuração real de cutover.
 #  11. Monitoramento do LLDAP e migração file -> LLDAP com rollback (T09.3.8).
+#  12. "Esqueci a senha" com a configuração real, LLDAP e SMTP fictício (T10.2).
+#  13. Sessões do Authelia em Redis: ativação, queda, reinício e volta com o script real (T10.2).
 #
 # Uso: scripts/validate-local.sh            (todas)
-#      scripts/validate-local.sh caddy authelia compose snapshot ca e2e cutover smoke status publicca recreate deployha cacopies coverage cadistribute kuma kumaauth restoredrill lldap authelialdap lldapmonitor backendswitch lint
+#      scripts/validate-local.sh caddy authelia compose snapshot ca e2e cutover smoke status publicca recreate deployha cacopies coverage cadistribute kuma kumaauth restoredrill lldap authelialdap passwordreset sessionstore lldapmonitor backendswitch lint
 set -Eeuo pipefail
 
 export MSYS_NO_PATHCONV=1
@@ -244,6 +246,15 @@ check_compose() {
   else
     ok "overlay compose.lldap.yml recusado sem --profile lldap"
   fi
+  # T10.2: overlay das sessões em Redis, com o backend file e com o LDAP.
+  docker compose --env-file env/prep.env.example -f compose.yml -f compose.redis.yml config --format json > "$TMP/compose-redis.json" 2>/dev/null
+  docker compose --env-file env/prep.env.example -f compose.yml -f compose.lldap.yml -f compose.redis.yml --profile lldap config --format json > "$TMP/compose-redis-ldap.json" 2>/dev/null
+  if py tests/tools/compose_check.py "$TMP/compose-redis.json" --expect-redis && py tests/tools/compose_check.py "$TMP/compose-redis-ldap.json" --expect-lldap-cutover --expect-redis; then
+    ok "overlay compose.redis.yml: sem portas, sem disco, senha só por arquivo, Authelia espera o Redis saudável"
+  else
+    bad "overlay compose.redis.yml fora das regras"
+  fi
+  if py tests/tools/compose_check.py "$TMP/compose-redis.json" > /dev/null; then bad "Redis aceito no render normal"; else ok "Redis recusado no render normal"; fi
 }
 
 check_authelialdap() {
@@ -252,6 +263,24 @@ check_authelialdap() {
     ok "$(grep -c '\[PASS\]' .tmp/t09.3.7/harness.log) verificações do harness e $(grep -c '\[PASS\]' .tmp/t09.3.7/run.log) do script; $(tail -1 .tmp/t09.3.7/run.log | cut -c10-)"
   else
     bad "Authelia + LLDAP: $(grep -h -E '\[FAIL\]' .tmp/t09.3.7/run.log .tmp/t09.3.7/harness.log | head -5)"
+  fi
+}
+
+check_passwordreset() {
+  step "Esqueci a senha (T10.2): link por e-mail, contas bloqueadas, link usado, cancelado e vencido, limite de pedidos"
+  if tests/password-reset/run.sh > "$TMP/passwordreset.out" 2>&1; then
+    ok "$(grep -c '\[PASS\]' .tmp/t10.2/run.log) verificações; $(tail -1 .tmp/t10.2/run.log | cut -c10-)"
+  else
+    bad "Esqueci a senha: $(grep -E '\[FAIL\]' .tmp/t10.2/run.log | head -5)"
+  fi
+}
+
+check_sessionstore() {
+  step "Sessões em Redis (T10.2): ativação, queda, travamento, reinício, pré-flight, reversão automática e volta"
+  if tests/session-store/run.sh > "$TMP/sessionstore.out" 2>&1; then
+    ok "$(grep -c '\[PASS\]' .tmp/t10.2-sessions/run.log) verificações; $(tail -1 .tmp/t10.2-sessions/run.log | cut -c10-)"
+  else
+    bad "Sessões em Redis: $(grep -E '\[FAIL\]' .tmp/t10.2-sessions/run.log | head -5)"
   fi
 }
 
@@ -711,7 +740,7 @@ check_lint() {
       -x -P SCRIPTDIR -S warning scripts/*.sh scripts/lib/*.sh scripts/inventory/*.sh tests/ca/*.sh \
       tests/cutover/*.sh tests/cutover/stubs/* tests/smoke/*.sh tests/smoke/stubs/* infra/home-smoke-test/home-smoke-test infra/home-smoke-test/install.sh infra/home-smoke-test/smoke-paths.sh \
       tests/status-dashboard/*.sh tests/status-dashboard/stubs/* tests/public-ca/*.sh \
-      tests/caddy-recreate/*.sh tests/caddy-recreate/stubs/* tests/ca-copies/*.sh tests/backup-coverage/*.sh tests/ca-distribute/*.sh tests/lldap/*.sh tests/authelia-lldap/*.sh tests/backend-switch/*.sh tests/lldap-monitor/*.sh \
+      tests/caddy-recreate/*.sh tests/caddy-recreate/stubs/* tests/ca-copies/*.sh tests/backup-coverage/*.sh tests/ca-distribute/*.sh tests/lldap/*.sh tests/authelia-lldap/*.sh tests/password-reset/*.sh tests/session-store/*.sh tests/backend-switch/*.sh tests/lldap-monitor/*.sh \
       infra/home-server-backup/install-conf.sh infra/uptime-kuma/kuma-ca-migrate.sh infra/uptime-kuma/kuma-auth.sh tests/uptime-kuma/*.sh tests/uptime-kuma/stubs/* \
       infra/restore-drill/restore-drill.sh infra/lldap-monitor/install.sh infra/lldap-monitor/lldap-health-push \
       tests/deploy-homeautomation/*.sh infra/deploy-homeautomation/install.sh \
@@ -745,7 +774,7 @@ check_lint() {
   fi
 }
 
-for section in "${@:-caddy authelia compose snapshot ca e2e cutover smoke status publicca recreate deployha cacopies coverage cadistribute kuma kumaauth restoredrill lldap authelialdap lldapmonitor backendswitch lint}"; do
+for section in "${@:-caddy authelia compose snapshot ca e2e cutover smoke status publicca recreate deployha cacopies coverage cadistribute kuma kumaauth restoredrill lldap authelialdap passwordreset sessionstore lldapmonitor backendswitch lint}"; do
   for s in $section; do "check_$s"; done
 done
 

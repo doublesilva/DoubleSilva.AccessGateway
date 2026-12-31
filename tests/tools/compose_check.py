@@ -4,8 +4,11 @@ Uso: python compose_check.py rendered.json                (render normal: o LLDA
      python compose_check.py rendered.json --expect-lldap (render com --profile lldap, T09.3.6)
      python compose_check.py rendered.json --expect-lldap-cutover
                                     (render com -f compose.lldap.yml --profile lldap, T09.3.7: Authelia no LDAP)
+     --expect-redis                 (render com -f compose.redis.yml, T10.2: sessões do Authelia no Redis; combina com os demais)
 
 Regras:
+  - Redis (T10.2) só com compose.redis.yml: sem portas, sem persistência, senha só por arquivo, somente leitura, sem capabilities além
+    das de trocar de usuário, e o Authelia espera por ele saudável;
   - LLDAP (T09.3.6) só no perfil "lldap": ausente do render normal (o deploy não o sobe); no render do perfil, sem
     portas, restart unless-stopped, healthcheck do próprio LLDAP, config versionada somente leitura, segredos só por
     arquivo (*_FILE em /secrets, montado somente leitura; nenhum segredo em variável), dados em .../data/lldap,
@@ -64,6 +67,37 @@ def check_lldap(svc, errors):
          and mounts.get("/data", {}).get("source", "").replace("\\", "/").endswith("/data/lldap"), "dados fora de .../data/lldap (rw)")
 
 
+def check_sessions(services, expected, errors):
+    """T10.2: sem o overlay, nada de Redis; com ele, o Redis isolado e o Authelia apontando para ele."""
+    def need(cond, msg):
+        if not cond:
+            errors.append(f"redis: {msg}")
+
+    authelia, svc = services["authelia"], services.get("redis")
+    env = authelia.get("environment", {})
+    need("AUTHELIA_SESSION_REDIS_PASSWORD" not in env, "senha em variável de ambiente do Authelia")
+    if not expected:
+        need(svc is None and not any(k.startswith("AUTHELIA_SESSION_REDIS") for k in env), "presente no render sem compose.redis.yml")
+        return
+    if svc is None:
+        errors.append("redis: ausente do render com compose.redis.yml")
+        return
+    need(env.get("AUTHELIA_SESSION_REDIS_HOST") == "redis" and env.get("AUTHELIA_SESSION_REDIS_PASSWORD_FILE") == "/secrets/REDIS_PASSWORD",
+         "Authelia sem o endereço do Redis ou sem a senha por arquivo")
+    need(authelia.get("depends_on", {}).get("redis", {}).get("condition") == "service_healthy", "o Authelia deve esperar o Redis saudável")
+    need(not svc.get("ports") and svc.get("network_mode") != "host", f"não pode publicar portas: {svc.get('ports')}")
+    need(svc.get("restart") == "unless-stopped", f"restart={svc.get('restart')!r}")
+    need(svc.get("read_only") is True and svc.get("cap_drop") == ["ALL"], "deve ser somente leitura e com cap_drop ALL")
+    need(sorted(svc.get("cap_add", [])) == ["CHOWN", "SETGID", "SETUID"], f"cap_add={svc.get('cap_add')}")
+    need(any(str(o).startswith("no-new-privileges") for o in svc.get("security_opt", [])), "sem no-new-privileges")
+    need(not svc.get("environment"), "não deve ter variáveis de ambiente")
+    need("--save '' --appendonly no" in " ".join(svc.get("entrypoint") or []), "as sessões não podem ir para o disco")
+    need("PONG" in " ".join(svc.get("healthcheck", {}).get("test", [])), "sem healthcheck autenticado")
+    mounts = svc.get("volumes", [])
+    need(len(mounts) == 1 and mounts[0].get("read_only") is True
+         and mounts[0]["source"].replace("\\", "/").endswith("/secrets/authelia/REDIS_PASSWORD"), "só a senha pode ser montada, somente leitura")
+
+
 def authelia_config_source(svc):
     mounts = [v for v in svc.get("volumes", []) if v.get("target") == "/config/configuration.yml"]
     return (mounts[0]["source"].replace("\\", "/"), mounts[0].get("read_only")) if len(mounts) == 1 else (None, None)
@@ -120,6 +154,7 @@ def main():
     elif "lldap" in services:
         errors.append("lldap no render normal: o deploy o iniciaria (deve ficar só no perfil 'lldap')")
     check_authelia_backend(services["authelia"], cutover, errors)
+    check_sessions(services, "--expect-redis" in sys.argv[2:], errors)
 
     caddy = services["caddy"]
     env = caddy.get("environment", {})
