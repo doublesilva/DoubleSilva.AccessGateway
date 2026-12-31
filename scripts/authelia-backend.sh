@@ -97,15 +97,7 @@ wait_authelia_healthy() { # segundos
   return 1
 }
 
-set_backend() { # file|ldap — troca atômica da chave no arquivo de ambiente, preservando dono e modo
-  local v=$1 tmp
-  tmp=$(mktemp "$(dirname "$GATEWAY_ENV_FILE")/.accessgateway.env.XXXXXX")
-  { grep -v '^GATEWAY_AUTH_BACKEND=' "$GATEWAY_ENV_FILE" || true; printf 'GATEWAY_AUTH_BACKEND=%s\n' "$v"; } > "$tmp"
-  chmod --reference="$GATEWAY_ENV_FILE" "$tmp"
-  [ "${ALLOW_NON_ROOT:-}" = 1 ] || chown --reference="$GATEWAY_ENV_FILE" "$tmp"
-  mv "$tmp" "$GATEWAY_ENV_FILE"
-  export GATEWAY_AUTH_BACKEND="$v"   # o load_env já exportou o valor antigo
-}
+set_backend() { set_env_value GATEWAY_AUTH_BACKEND "$1"; } # file|ldap
 
 # Registra o estado atual em $1: ambiente, hash do users_database.yml, cópia consistente do banco e os sub OIDC
 capture_state() {

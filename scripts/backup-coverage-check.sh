@@ -88,6 +88,9 @@ fi
 # SMTP do Authelia (T10.1): exigido só depois de gravado no host. Restaurar com o SMTP ativo e sem este arquivo impede o Authelia de subir.
 SMTP_MARKER=${SMTP_MARKER:-$G/secrets/authelia/SMTP_PASSWORD}
 [ ! -e "$SMTP_MARKER" ] || need "SMTP" "$G/secrets/authelia/SMTP_PASSWORD"
+# Sessões em Redis (T10.2): só a senha precisa de backup (as sessões não são guardadas em disco). Sem ela o Redis e o Authelia não sobem.
+REDIS_MARKER=${REDIS_MARKER:-$G/secrets/authelia/REDIS_PASSWORD}
+[ ! -e "$REDIS_MARKER" ] || need "Redis" "$G/secrets/authelia/REDIS_PASSWORD"
 if grep -qE '^/srv/accessgateway/data/authelia/db\.sqlite3$' "$LIST"; then
   printf '[FAIL] %-12s banco ativo da Green copiado como arquivo (deveria ir só por snapshot)\n' Green; FAIL=$((FAIL + 1))
 else

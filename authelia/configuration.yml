@@ -24,6 +24,17 @@ authentication_backend:
     password:
       algorithm: argon2
 
+# T10.2: vale para toda senha gravada pelo Authelia (troca e "Esqueci a senha"); mesmo mínimo do convite do portal.
+# Só o tamanho: sem exigir maiúscula, número ou símbolo. Não afeta o login com senhas já existentes.
+password_policy:
+  standard:
+    enabled: true
+    min_length: 12
+    require_uppercase: false
+    require_lowercase: false
+    require_number: false
+    require_special: false
+
 access_control:
   default_policy: deny
 

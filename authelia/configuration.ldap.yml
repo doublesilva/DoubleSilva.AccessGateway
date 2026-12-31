@@ -16,8 +16,9 @@ log:
   level: info
 
 authentication_backend:
+  # "Esqueci a senha" (T10.2): link por e-mail, só com SMTP ativo. Os grupos do users_filter abaixo também não recebem link.
   password_reset:
-    disable: true
+    disable: false
 
   # Grupos e desativação valem na próxima requisição de cada sessão (T09.3.4). Custo: uma consulta LDAP por
   # requisição protegida, limitada pelo timeout abaixo quando o LLDAP não responde (T09.3.7).
@@ -39,6 +40,17 @@ authentication_backend:
     # Conta de serviço em lldap_password_manager (troca nativa de senha por Password Modify, T09.3.4).
     # Senha: AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE=/secrets/LDAP_PASSWORD (compose.lldap.yml).
     user: 'uid=authelia,ou=people,dc=home,dc=doublesilva,dc=com'
+
+# T10.2: vale para toda senha gravada pelo Authelia (troca e "Esqueci a senha"); mesmo mínimo do convite do portal.
+# Só o tamanho: sem exigir maiúscula, número ou símbolo. Não afeta o login com senhas já existentes.
+password_policy:
+  standard:
+    enabled: true
+    min_length: 12
+    require_uppercase: false
+    require_lowercase: false
+    require_number: false
+    require_special: false
 
 access_control:
   default_policy: deny

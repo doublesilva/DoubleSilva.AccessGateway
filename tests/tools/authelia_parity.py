@@ -40,6 +40,18 @@ SMTP_NOTIFIER = [
     "  disable_startup_check: true",
 ]
 
+# T10.2: tamanho mínimo da senha (a Blue não tem política). Sequência exata: mudar o mínimo ou desligar a política reprova.
+PASSWORD_POLICY = [
+    "password_policy:",
+    "  standard:",
+    "    enabled: true",
+    "    min_length: 12",
+    "    require_uppercase: false",
+    "    require_lowercase: false",
+    "    require_number: false",
+    "    require_special: false",
+]
+
 
 def drop_sequence(green, sequence):
     out, i = [], 0
@@ -85,6 +97,10 @@ def main():
     green = [l for l in normalize(sys.argv[2], {}) if l not in GREEN_ONLY]
     green = drop_sequence(green, SALDO360_PROFILE)
     green = drop_sequence(green, SMTP_NOTIFIER)
+    if not any(green[i : i + len(PASSWORD_POLICY)] == PASSWORD_POLICY for i in range(len(green))):
+        print("DIFERENTE: password_policy ausente ou diferente do esperado (mínimo de 12 caracteres)")
+        return 1
+    green = drop_sequence(green, PASSWORD_POLICY)
     green = drop_accessgateway(green)
     delta = list(difflib.unified_diff(blue, green, "blue", "green", lineterm="", n=1))
     if delta:
